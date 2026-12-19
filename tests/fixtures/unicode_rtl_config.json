@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "گزارش-mcp": {
+      "command": "C:\\tools\\داده‌ها\\server.exe",
+      "args": [
+        "--label",
+        "گزارش فارسی / RTL"
+      ],
+      "env": {
+        "APP_TOKEN": "${PERSIAN_APP_TOKEN}"
+      }
+    }
+  }
+}

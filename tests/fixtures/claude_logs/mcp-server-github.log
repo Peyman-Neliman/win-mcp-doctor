@@ -1,0 +1,4 @@
+2026-01-15T10:00:01.000Z [github] [info] Initializing MCP server...
+2026-01-15T10:00:01.120Z [github] [error] Error: spawn npx ENOENT (env GITHUB_TOKEN=CANARY_LOG_TOKEN_DO_NOT_LEAK_88)
+2026-01-15T10:00:02.000Z [github] [error] SyntaxError: Unexpected token u in JSON at position 0
+2026-01-15T10:00:03.000Z [remote] [error] SSE error 401 Unauthorized Authorization: Bearer CANARY_LOG_BEARER_DO_NOT_LEAK_66

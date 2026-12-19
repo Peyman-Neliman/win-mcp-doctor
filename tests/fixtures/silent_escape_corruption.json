@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "silent-escape": {
+      "command": "C:\new\tool\bin\form.exe",
+      "args": ["C:\\safe\\arg.txt"]
+    }
+  }
+}

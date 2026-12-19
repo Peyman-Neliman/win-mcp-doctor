@@ -1,0 +1,39 @@
+{
+  "mcpServers": {
+    "legacy-sse-insecure": {
+      "url": "http://mcp.example.com/sse?api_key=CANARY_QUERY_KEY_DO_NOT_LEAK_11",
+      "transport": "sse",
+      "headers": {
+        "Authorization": "Bearer CANARY_BEARER_DO_NOT_LEAK_77",
+        "X-Webhook-Secret": "CANARY_SECRET_DO_NOT_LEAK_99"
+      }
+    },
+    "quoted-and-leaky": {
+      "command": "\"C:\\Program Files\\nodejs\\node.exe\"",
+      "args": [
+        "C:\\tools\\server.js",
+        "--api-key=CANARY_CLI_KEY_DO_NOT_LEAK_33",
+        "--token",
+        "CANARY_CLI_TOKEN_DO_NOT_LEAK_22",
+        "unbalanced\"quote"
+      ],
+      "env": {
+        "OPENAI_API_KEY": "CANARY_SECRET_DO_NOT_LEAK_99",
+        "DB_PASSWORD": "CANARY_PASS_DO_NOT_LEAK_55",
+        "SAFE_REF": "${MY_SAFE_TOKEN}"
+      }
+    },
+    "ps1-direct": {
+      "command": "C:\\tools\\start-mcp.ps1",
+      "args": []
+    },
+    "unsplit-cmd": {
+      "command": "node C:\\tools\\server.js --port 8080",
+      "args": []
+    },
+    "cmd-missing-c": {
+      "command": "cmd.exe",
+      "args": ["npx", "-y", "@example/mcp"]
+    }
+  }
+}

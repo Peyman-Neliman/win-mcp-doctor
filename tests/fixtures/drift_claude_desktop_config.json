@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "C:\\Workspaces\\different-folder"
+      ],
+      "env": {
+        "LOG_LEVEL": "debug",
+        "EXTRA_FLAG": "1"
+      }
+    },
+    "claude-only-tool": {
+      "command": "C:\\tools\\uvx.exe",
+      "args": ["mcp-server-fetch"]
+    }
+  }
+}

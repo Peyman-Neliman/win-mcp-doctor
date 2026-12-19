@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "control-char-path": {
+      "command": "C:\new\tool\bin\server.exe",
+      "args": ["./dist/index.js", "scripts/helper.py"]
+    },
+    "relative-runner": {
+      "command": ".\\local-server.exe",
+      "cwd": "relative\\dir",
+      "args": ["../shared/config.json"]
+    }
+  }
+}

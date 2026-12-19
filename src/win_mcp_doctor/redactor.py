@@ -1,0 +1,244 @@
+"""Secret detection and strict redaction utilities.
+
+Guarantees that sensitive values matching secret patterns (KEY, TOKEN, SECRET,
+PASS, AUTH, CREDENTIAL, BEARER, PRIVATE, DSN, WEBHOOK, COOKIE) or known token
+formats never appear in diagnostics, logs, table, JSON, or SARIF output.
+"""
+
+from __future__ import annotations
+
+import re
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+REDACTED = "[REDACTED]"
+
+SECRET_KEY_TOKENS: tuple[str, ...] = (
+    "KEY",
+    "TOKEN",
+    "SECRET",
+    "PASS",
+    "AUTH",
+    "CREDENTIAL",
+    "BEARER",
+    "PRIVATE",
+    "DSN",
+    "WEBHOOK",
+    "COOKIE",
+)
+
+_SECRET_KEY_RE = re.compile(
+    r"(?i)(?:" + "|".join(re.escape(tok) for tok in SECRET_KEY_TOKENS) + r")"
+)
+
+# Non-secret keys that happen to contain substrings like AUTH/KEY/PASS in benign contexts
+_BENIGN_KEY_EXACT: frozenset[str] = frozenset(
+    {
+        "AUTHOR",
+        "KEYBOARD",
+        "KEYMAP",
+        "MONKEY",
+        "PASSTHROUGH",
+        "BYPASS_CACHE",
+    }
+)
+
+_ENV_REF_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*\}$"),
+    re.compile(r"^\$[A-Za-z_][A-Za-z0-9_]*$"),
+    re.compile(r"^%[A-Za-z_][A-Za-z0-9_]*%$"),
+    re.compile(r"^(?:env|wincred|keychain|op):[A-Za-z0-9_./:-]+$", re.IGNORECASE),
+    re.compile(r"^\$env:[A-Za-z_][A-Za-z0-9_]*$", re.IGNORECASE),
+)
+
+_PROVIDER_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,})\b"),
+    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b"),
+    re.compile(r"\bpypi-AgEI[A-Za-z0-9_-]{16,}\b"),
+    re.compile(r"\bnpm_[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b"),
+    re.compile(r"\b[sr]k_(?:live|test)_[0-9A-Za-z]{16,}\b"),
+    re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}\b"),
+)
+
+_PRIVATE_KEY_BLOCK_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)"
+)
+_AUTH_SCHEME_RE = re.compile(
+    r"(?i)\b(Bearer|Basic|Token)\s+(\$\{[A-Za-z_][A-Za-z0-9_]*\}|\[REDACTED\]|[^\s\"',;\]}]+)"
+)
+_URI_CRED_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@\"']+):([^/\s@\"']+)@")
+
+_JSON_SECRET_KV_RE = re.compile(
+    r"""(?i)("([^"]*(?:KEY|TOKEN|SECRET|PASS|AUTH|CREDENTIAL|BEARER|PRIVATE|DSN|WEBHOOK|COOKIE)[^"]*)"\s*:\s*")([^"]*)(")"""
+)
+
+_ASSIGN_SECRET_KV_RE = re.compile(
+    r"""(?i)\b([A-Z0-9_.-]*(?:KEY|TOKEN|SECRET|PASS|AUTH|CREDENTIAL|BEARER|PRIVATE|DSN|WEBHOOK|COOKIE)[A-Z0-9_.-]*)\s*([:=])\s*(\[REDACTED\]|"[^"]*"|'[^']*'|[^\s,;&"'\]]+)"""
+)
+
+_CLI_SECRET_FLAG_EQ_RE = re.compile(
+    r"""(?i)(--?[A-Za-z0-9_-]*(?:key|token|secret|pass|auth|credential|bearer|private|dsn|webhook|cookie)[A-Za-z0-9_-]*=)([^\s"']+)"""
+)
+
+_CLI_SECRET_FLAG_SPACE_RE = re.compile(
+    r"""(?i)(--?[A-Za-z0-9_-]*(?:key|token|secret|pass|auth|credential|bearer|private|dsn|webhook|cookie)[A-Za-z0-9_-]*\s+)([^\s"'-][^\s"']*)"""
+)
+
+
+def is_secret_key(name: str) -> bool:
+    """Return True if a config key, env var, header, or query param name implies a secret."""
+    normalized = name.strip().upper().replace("-", "_")
+    if not normalized or normalized in _BENIGN_KEY_EXACT:
+        return False
+    return bool(_SECRET_KEY_RE.search(normalized))
+
+
+def is_env_reference(value: str) -> bool:
+    """Return True if value uses env/secret-store indirection instead of plaintext."""
+    stripped = value.strip()
+    if not stripped or stripped == REDACTED:
+        return True
+    if any(pat.match(stripped) for pat in _ENV_REF_PATTERNS):
+        return True
+    # Also allow "Bearer ${ENV_VAR}" or "Token $VAR"
+    parts = stripped.split(None, 1)
+    if len(parts) == 2 and parts[0].lower() in {"bearer", "basic", "token"}:
+        token_part = parts[1].strip()
+        return token_part == REDACTED or any(pat.match(token_part) for pat in _ENV_REF_PATTERNS)
+    return False
+
+
+def looks_like_secret_value(value: str) -> bool:
+    """Return True if a value matches a known credential format or embedded URI password."""
+    stripped = value.strip()
+    if not stripped or is_env_reference(stripped):
+        return False
+    if _PRIVATE_KEY_BLOCK_RE.search(stripped):
+        return True
+    if _URI_CRED_RE.search(stripped):
+        return True
+    if _AUTH_SCHEME_RE.search(stripped):
+        return True
+    return any(pat.search(stripped) for pat in _PROVIDER_SECRET_PATTERNS)
+
+
+def redact_value(_value: str) -> str:
+    """Always replace a secret value completely so no raw characters leak."""
+    return REDACTED
+
+
+def redact_url(url: str) -> str:
+    """Redact userinfo credentials and sensitive query parameters from a URL."""
+    if not url:
+        return url
+    masked = _URI_CRED_RE.sub(rf"\1\2:{REDACTED}@", url)
+    try:
+        parts = urlsplit(masked)
+    except ValueError:
+        return redact_text(masked)
+
+    if not parts.query:
+        return masked
+
+    redacted_pairs: list[tuple[str, str]] = []
+    changed = False
+    for key, val in parse_qsl(parts.query, keep_blank_values=True):
+        if (is_secret_key(key) or looks_like_secret_value(val)) and not is_env_reference(val):
+            redacted_pairs.append((key, REDACTED))
+            changed = True
+        else:
+            redacted_pairs.append((key, val))
+
+    if not changed:
+        return masked
+    new_query = urlencode(redacted_pairs, safe="[]")
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, new_query, parts.fragment))
+
+
+def redact_text(text: str) -> str:
+    """Scrub all recognizable secrets and sensitive assignments from arbitrary text."""
+    if not text:
+        return text
+
+    out = _PRIVATE_KEY_BLOCK_RE.sub(REDACTED, text)
+    out = _URI_CRED_RE.sub(rf"\1\2:{REDACTED}@", out)
+
+    def _replace_auth(match: re.Match[str]) -> str:
+        scheme, token = match.group(1), match.group(2)
+        if is_env_reference(token):
+            return match.group(0)
+        return f"{scheme} {REDACTED}"
+
+    out = _AUTH_SCHEME_RE.sub(_replace_auth, out)
+
+    def _replace_json_kv(match: re.Match[str]) -> str:
+        prefix, key, val, suffix = match.group(1), match.group(2), match.group(3), match.group(4)
+        if not is_secret_key(key) or is_env_reference(val):
+            return match.group(0)
+        return f"{prefix}{REDACTED}{suffix}"
+
+    out = _JSON_SECRET_KV_RE.sub(_replace_json_kv, out)
+
+    def _replace_assign(match: re.Match[str]) -> str:
+        key, sep, raw_val = match.group(1), match.group(2), match.group(3)
+        unquoted = raw_val.strip("\"'")
+        if not is_secret_key(key) or is_env_reference(unquoted):
+            return match.group(0)
+        if raw_val.startswith('"') and raw_val.endswith('"'):
+            return f'{key}{sep}"{REDACTED}"'
+        if raw_val.startswith("'") and raw_val.endswith("'"):
+            return f"{key}{sep}'{REDACTED}'"
+        return f"{key}{sep}{REDACTED}"
+
+    out = _ASSIGN_SECRET_KV_RE.sub(_replace_assign, out)
+
+    def _replace_cli_eq(match: re.Match[str]) -> str:
+        flag_eq, val = match.group(1), match.group(2)
+        if is_env_reference(val):
+            return match.group(0)
+        return f"{flag_eq}{REDACTED}"
+
+    out = _CLI_SECRET_FLAG_EQ_RE.sub(_replace_cli_eq, out)
+
+    def _replace_cli_sp(match: re.Match[str]) -> str:
+        flag_sp, val = match.group(1), match.group(2)
+        if is_env_reference(val):
+            return match.group(0)
+        return f"{flag_sp}{REDACTED}"
+
+    out = _CLI_SECRET_FLAG_SPACE_RE.sub(_replace_cli_sp, out)
+
+    for pat in _PROVIDER_SECRET_PATTERNS:
+        out = pat.sub(REDACTED, out)
+
+    return out
+
+
+def redact_args(args: tuple[str, ...]) -> tuple[str, ...]:
+    """Return a copy of CLI args with any secret flag values or credentials redacted."""
+    redacted: list[str] = []
+    redact_next = False
+    for arg in args:
+        if redact_next:
+            redacted.append(arg if is_env_reference(arg) else REDACTED)
+            redact_next = False
+            continue
+        if arg.startswith("-") and "=" in arg:
+            flag, val = arg.split("=", 1)
+            if (
+                is_secret_key(flag.lstrip("-")) or looks_like_secret_value(val)
+            ) and not is_env_reference(val):
+                redacted.append(f"{flag}={REDACTED}")
+            else:
+                redacted.append(redact_text(arg))
+            continue
+        if arg.startswith("-") and is_secret_key(arg.lstrip("-")):
+            redacted.append(arg)
+            redact_next = True
+            continue
+        if "://" in arg:
+            redacted.append(redact_url(arg))
+        else:
+            redacted.append(redact_text(arg))
+    return tuple(redacted)
