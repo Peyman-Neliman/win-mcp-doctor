@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "C:\\Program Files\\nodejs\\npx.cmd",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "C:\\Workspaces\\sample-project"
+      ],
+      "env": {
+        "LOG_LEVEL": "info"
+      }
+    },
+    "docs-remote": {
+      "url": "https://mcp.example.com/v1/mcp",
+      "transport": "streamable-http",
+      "headers": {
+        "Authorization": "Bearer ${DOCS_MCP_TOKEN}"
+      }
+    }
+  }
+}

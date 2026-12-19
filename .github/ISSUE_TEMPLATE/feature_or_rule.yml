@@ -1,0 +1,29 @@
+name: Feature or Diagnostic Rule Request
+description: Propose a new MCP diagnostic rule (MCP00X), client format, or CLI enhancement
+labels: ["enhancement", "triage"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Developer problem solved
+      description: What real MCP configuration, Windows spawn, transport, or log failure does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Synthetic broken vs fixed config example
+      description: Show a minimal synthetic before/after snippet.
+      render: json
+    validations:
+      required: true
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Proposed default severity
+      options:
+        - error
+        - warning
+        - info
+    validations:
+      required: true

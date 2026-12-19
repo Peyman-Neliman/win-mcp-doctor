@@ -1,0 +1,23 @@
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "./relative-folder"
+      ],
+      "env": {
+        "GITHUB_TOKEN": "FAKE_EXAMPLE_TOKEN_0000000000"
+      }
+    },
+    "legacy-remote": {
+      "url": "http://mcp.example.com/sse",
+      "transport": "sse"
+    },
+    "quoted-script": {
+      "command": "C:\\tools\\start-mcp.ps1",
+      "args": []
+    }
+  }
+}

@@ -1,0 +1,180 @@
+﻿# win-mcp-doctor
+
+[![CI](https://github.com/Peyman-Neliman/win-mcp-doctor/actions/workflows/ci.yml/badge.svg)](https://github.com/Peyman-Neliman/win-mcp-doctor/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/Peyman-Neliman/win-mcp-doctor/blob/main/LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
+[![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen.svg)](https://github.com/Peyman-Neliman/win-mcp-doctor/blob/main/pyproject.toml)
+
+**Read-only Windows diagnostics & SARIF linter for Model Context Protocol (MCP) configs and logs (Google Antigravity & Claude Desktop).**
+
+---
+
+## Why win-mcp-doctor?
+
+Local MCP setups on Windows break in subtle, repetitive ways that produce vague client errors:
+
+- **UTF-8 BOM & JSON syntax pitfalls** (`MCP001`) when configs are saved by Windows editors
+- **Silent Windows backslash corruption** (`MCP002`) where `"C:\new\tool\bin\file.exe"` parses as valid JSON containing `\n`, `\t`, `\b`, `\f` control characters
+- **Relative paths** (`MCP003`) that fail because desktop hosts spawn servers from unrelated working directories
+- **`spawn npx ENOENT`** (`MCP004`) when GUI hosts call `CreateProcess` (`shell: false`) on bare `npx` instead of `npx.cmd`, or miss PATH binaries
+- **Deprecated `/sse` endpoints & cleartext remote `http://`** (`MCP005`) instead of Streamable HTTP (`/mcp`) over HTTPS
+- **Plaintext secrets** (`MCP006`) accidentally stored in `env`, `headers`, URLs, or CLI `args`
+- **Malformed Windows quoting & `.ps1` traps** (`MCP007`) where quoted `command` strings or direct `.ps1` paths fail to spawn
+- **Cross-client drift** (`MCP008`) between Google Antigravity (`~/.gemini/config/mcp_config.json`, `.agents/mcp_config.json`) and Claude Desktop (`%APPDATA%\Claude\claude_desktop_config.json`)
+
+`win-mcp-doctor` audits configs and `mcp*.log` files **strictly read-only**, **never executes configured commands**, **redacts every detected secret**, and emits `table`, `json`, or **SARIF 2.1.0** for GitHub Code Scanning.
+
+---
+
+## Installation
+
+`win-mcp-doctor` has **zero runtime dependencies** (Python 3.10+ stdlib only).
+
+```powershell
+# Once published to PyPI (v0.1.0+):
+pip install win-mcp-doctor
+
+# Or install directly from a local checkout:
+pip install .
+```
+
+---
+
+## Quickstart
+
+```powershell
+# Audit specific config files (read-only)
+win-mcp-doctor audit --config path\to\mcp_config.json
+
+# Compare Google Antigravity and Claude Desktop configs for cross-client drift + inspect logs
+win-mcp-doctor audit `
+  --config "$env:USERPROFILE\.gemini\config\mcp_config.json" `
+  --config "$env:APPDATA\Claude\claude_desktop_config.json" `
+  --log-dir "$env:APPDATA\Claude\logs"
+
+# Opt-in automatic discovery of local Antigravity & Claude Desktop configs/logs
+win-mcp-doctor audit --auto-discover
+
+# Emit SARIF 2.1.0 for GitHub Code Scanning (fail on warnings too with --strict)
+win-mcp-doctor audit --config examples/claude_desktop_broken.json --format sarif --output mcp.sarif --strict --no-path-check
+```
+
+### Exit Codes
+
+| Exit Code | Meaning |
+| :---: | :--- |
+| `0` | Clean (no errors; or warnings only when `--strict` is not set) |
+| `1` | Diagnostic failure (1+ errors, or 1+ warnings when `--strict` is set) |
+| `2` | Operational/usage error (missing input file, unknown rule ID, no targets) |
+
+---
+
+## Verified Live CLI Output (Synthetic Examples)
+
+All outputs below were captured verbatim from running `win-mcp-doctor` against the synthetic configs in [`examples/`](examples/).
+
+### 1. List Built-In Rules
+
+```powershell
+win-mcp-doctor rules
+```
+
+<!-- verify-cli: rules -->
+```text
+RULE    SEVERITY  CATEGORY       TITLE
+------------------------------------------------------------------------
+MCP001  ERROR     syntax         Invalid JSON or UTF-8 BOM
+MCP002  ERROR     windows-paths  Unescaped Windows Backslashes
+MCP003  WARNING   windows-paths  Relative Path Where Absolute Path Required
+MCP004  ERROR     runtime        Missing Executable Resolution (spawn ENOENT)
+MCP005  WARNING   transport      Remote Transport Validation (/sse vs /mcp)
+MCP006  ERROR     security       Plaintext Secrets in Config
+MCP007  WARNING   windows-shell  Malformed Windows Quoting or Shell Wrapper
+MCP008  WARNING   drift          Cross-Client Config Drift
+```
+
+### 2. Audit a Clean Windows Config (`exit 0`)
+
+```powershell
+win-mcp-doctor audit --config examples/antigravity_mcp_config.json --no-path-check --base-dir .
+```
+
+<!-- verify-cli: audit --config examples/antigravity_mcp_config.json --no-path-check --base-dir . -->
+```text
+win-mcp-doctor v0.1.0 | configs=1 | logs=0 | servers=2
+PASS: No MCP configuration or log issues detected.
+```
+
+### 3. Cross-Client Drift, Plaintext Secret Redaction & Windows Traps (`exit 1`)
+
+```powershell
+win-mcp-doctor audit --config examples/antigravity_mcp_config.json --config examples/claude_desktop_broken.json --no-path-check --base-dir .
+```
+
+<!-- verify-cli: audit --config examples/antigravity_mcp_config.json --config examples/claude_desktop_broken.json --no-path-check --base-dir . -->
+```text
+win-mcp-doctor v0.1.0 | configs=2 | logs=0 | servers=5
+--------------------------------------------------------------------------------
+SEVERITY  RULE    LOCATION                                SERVER         MESSAGE
+--------------------------------------------------------------------------------
+ERROR     MCP006  examples/claude_desktop_broken.json:3   filesystem     Server 'filesystem' stores a plaintext secret in env['GITHUB_TOKEN'] (value [REDACTED]).
+ERROR     MCP007  examples/claude_desktop_broken.json:18  quoted-script  Server 'quoted-script' sets a PowerShell script (.ps1) directly as 'command'; Windows cannot spawn .ps1 directly without powershell.exe.
+WARNING   MCP008  examples/antigravity_mcp_config.json:1  legacy-remote  Cross-client drift: server 'legacy-remote' is defined in [examples/claude_desktop_broken.json (claude-desktop)] but missing from 'examples/antigravity_mcp_config.json' (antigravity).
+WARNING   MCP008  examples/antigravity_mcp_config.json:1  quoted-script  Cross-client drift: server 'quoted-script' is defined in [examples/claude_desktop_broken.json (claude-desktop)] but missing from 'examples/antigravity_mcp_config.json' (antigravity).
+WARNING   MCP008  examples/claude_desktop_broken.json:1   docs-remote    Cross-client drift: server 'docs-remote' is defined in [examples/antigravity_mcp_config.json (antigravity)] but missing from 'examples/claude_desktop_broken.json' (claude-desktop).
+WARNING   MCP003  examples/claude_desktop_broken.json:3   filesystem     Server 'filesystem' passes relative path './relative-folder' in args[2] without an absolute 'cwd'.
+WARNING   MCP008  examples/claude_desktop_broken.json:3   filesystem     Cross-client drift: server 'filesystem' differs between 'examples/antigravity_mcp_config.json' (antigravity) and 'examples/claude_desktop_broken.json' (claude-desktop) in field(s): command, args, env_keys.
+WARNING   MCP005  examples/claude_desktop_broken.json:14  legacy-remote  Server 'legacy-remote' uses deprecated legacy 'sse' transport; prefer Streamable HTTP ('http' / '/mcp').
+WARNING   MCP005  examples/claude_desktop_broken.json:14  legacy-remote  Server 'legacy-remote' uses unencrypted 'http://' for non-loopback host 'mcp.example.com'.
+--------------------------------------------------------------------------------
+FAIL: 2 error(s), 7 warning(s), 0 info(s).
+```
+
+---
+
+## Rules (`MCP001`–`MCP008`)
+
+| Rule | Default Severity | Category | What It Checks |
+| :--- | :---: | :--- | :--- |
+| **`MCP001`** | `error` | `syntax` | UTF-8 BOM prefix, JSON syntax errors, missing/non-object `mcpServers`, invalid `args`/`env`/`headers` types, and JSON parse errors in logs. |
+| **`MCP002`** | `error` | `windows-paths` | Raw unescaped Windows backslashes in JSON strings and silent control-character corruption (`\n`, `\t`, `\r`, `\b`, `\f`) inside Windows drive paths. |
+| **`MCP003`** | `warning` | `windows-paths` | Relative executable, script, or `cwd` paths where desktop MCP hosts require absolute paths. |
+| **`MCP004`** | `error` | `runtime` | Read-only executable resolution (`spawn ENOENT`), Windows `.cmd` shim traps (`npx`/`npm`/`pnpm`/`yarn`), and `ENOENT` log correlation. |
+| **`MCP005`** | `warning` | `transport` | Deprecated legacy `/sse` transport (recommends Streamable HTTP `/mcp`), cleartext `http://` to non-loopback hosts, invalid URLs, and dual stdio+remote ambiguity. |
+| **`MCP006`** | `error` | `security` | Hardcoded plaintext secrets in `env`, `headers`, URLs, and CLI `args`. Recommends `${ENV_VAR}`, Windows Credential Manager, or `.mcpb` secret storage. |
+| **`MCP007`** | `warning` / `error` | `windows-shell` | Embedded quotes in `command`, unsplit command+args strings, direct `.ps1` invocation without `powershell.exe`, `cmd.exe` without `/c`, and unbalanced quotes. |
+| **`MCP008`** | `warning` | `drift` | Cross-client config drift across multiple MCP config files (missing servers or diverging `command`, `args`, `url`, `transport`, or `env`/`header` key sets). |
+
+---
+
+## Privacy, Read-Only & Security Guarantees
+
+- **Strictly read-only:** Never modifies inspected configs or logs; writes output only when `--output <FILE>` is explicitly passed.
+- **Zero execution:** Never spawns or executes any MCP server `command`, script, or hook.
+- **Opt-in local discovery:** Never inspects `~/.gemini/config/` or `%APPDATA%\Claude\` unless you explicitly pass `--auto-discover` or pass those paths to `--config`/`--log-dir`.
+- **Automatic secret redaction:** Any value matching secret key patterns (`KEY`, `TOKEN`, `SECRET`, `PASS`, `AUTH`, `CREDENTIAL`, `BEARER`, `PRIVATE`, `DSN`, `WEBHOOK`, `COOKIE`), Bearer/Basic headers, URI credentials, or provider token prefixes is replaced with `[REDACTED]` before rendering `table`, `json`, or `sarif` output. Verified continuously with canary non-leak tests.
+
+See [`SECURITY.md`](SECURITY.md) for the full threat model and Private Vulnerability Reporting instructions.
+
+---
+
+## Limitations
+
+- `win-mcp-doctor` performs **offline static config and log inspection** only. It does not start MCP servers, perform JSON-RPC capability handshakes, or make live network requests to remote `/mcp` endpoints.
+- Local executable existence checks (`MCP004`) reflect the host environment running the CLI; when linting Windows configs on Linux CI runners, pass `--no-path-check --platform windows`.
+- Environment variable references such as `${API_TOKEN}` are treated as safe indirection and are not dereferenced or validated against live OS environment values.
+
+---
+
+## Roadmap to `v1.0.0`
+
+- **`v0.1.0`:** Core `MCP001`–`MCP008` rules, Windows path/quoting/shim diagnostics, Antigravity + Claude Desktop drift detection, log correlation, secret redaction canaries, `table`/`json`/`sarif` outputs.
+- **`v0.2.0`:** Optional config file (`.win-mcp-doctor.toml`) for per-repo rule severity overrides and ignore globs, plus VS Code (`.vscode/mcp.json`) and Cursor client parsers.
+- **`v0.5.0`:** Optional `--fix-dry-run` unified diff preview generator (strictly read-only preview of safe JSON/backslash/quoting fixes; never auto-writes secrets).
+- **`v1.0.0`:** Stabilized JSON/SARIF output schema, reusable GitHub Action wrapper for PR Code Scanning annotations, and long-term SemVer commitment.
+
+---
+
+## License
+
+[MIT](LICENSE) © 2026 Peyman-Neliman

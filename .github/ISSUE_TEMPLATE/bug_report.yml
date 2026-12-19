@@ -1,0 +1,30 @@
+name: Bug Report
+description: Report a bug, false positive, or Windows path/parsing edge case in win-mcp-doctor
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Privacy reminder:** Please share ONLY synthetic/redacted MCP configs or logs. Never paste real API keys, tokens, personal paths, or private configs.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the bug or unexpected diagnostic output.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal synthetic config/log & CLI command
+      description: Provide the exact command and a synthetic JSON/log snippet to reproduce.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: win-mcp-doctor & Python versions
+      placeholder: "e.g., win-mcp-doctor 0.1.0, Python 3.12.11, Windows 11"
+    validations:
+      required: true
