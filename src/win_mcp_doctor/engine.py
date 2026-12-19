@@ -193,10 +193,21 @@ def _resolve_executable_readonly(command: str, options: AuditOptions) -> tuple[b
         base = Path(directory)
         if not base.is_dir():
             continue
+        entries_lower: dict[str, Path] | None = None
+        if win_mode:
+            try:
+                entries_lower = {p.name.lower(): p for p in base.iterdir() if p.is_file()}
+            except OSError:
+                entries_lower = None
         for ext in exts:
-            candidate = base / f"{cmd}{ext}"
+            target_name = f"{cmd}{ext}"
+            candidate = base / target_name
             if candidate.is_file():
                 return True, str(candidate)
+            if entries_lower is not None:
+                matched = entries_lower.get(target_name.lower())
+                if matched is not None:
+                    return True, str(matched)
     return False, None
 
 
