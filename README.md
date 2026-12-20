@@ -102,7 +102,7 @@ win-mcp-doctor audit --config examples/antigravity_mcp_config.json --no-path-che
 
 <!-- verify-cli: audit --config examples/antigravity_mcp_config.json --no-path-check --base-dir . -->
 ```text
-win-mcp-doctor v0.1.0 | configs=1 | logs=0 | servers=2
+win-mcp-doctor v0.1.1 | configs=1 | logs=0 | servers=2
 PASS: No MCP configuration or log issues detected.
 ```
 
@@ -114,7 +114,7 @@ win-mcp-doctor audit --config examples/antigravity_mcp_config.json --config exam
 
 <!-- verify-cli: audit --config examples/antigravity_mcp_config.json --config examples/claude_desktop_broken.json --no-path-check --base-dir . -->
 ```text
-win-mcp-doctor v0.1.0 | configs=2 | logs=0 | servers=5
+win-mcp-doctor v0.1.1 | configs=2 | logs=0 | servers=5
 --------------------------------------------------------------------------------
 SEVERITY  RULE    LOCATION                                SERVER         MESSAGE
 --------------------------------------------------------------------------------

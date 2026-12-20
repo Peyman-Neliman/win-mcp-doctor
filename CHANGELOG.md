@@ -5,6 +5,17 @@ All notable changes to `win-mcp-doctor` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-20
+
+### Added
+- `MCP004` detection for `pnpm`, `pnpx`, `bun`, and `bunx` Windows `.cmd`/`.bat`/`.ps1` shims plus extensionless absolute-path POSIX shims (e.g., NVM-for-Windows `C:\nvm4w\nodejs\npx` or `C:\Program Files\nodejs\npx` missing `.cmd`).
+- `MCP007` validation for `wsl` / `wsl.exe` wrappers invoked without a target command (prevents hanging interactive WSL shells) and `MCP003` awareness of `wsl.exe --cd <dir>` working directories.
+- Synthetic Windows fixtures and regression tests covering NVM-for-Windows shims, Scoop shims, Winget link paths, `pnpm`/`bun`/`bunx` shims, and `wsl.exe` wrappers.
+
+### Fixed
+- Eliminated false-positive `MCP003` relative-path warnings on bare PATH-resolved Windows executables (`wsl.exe`, `pnpm.cmd`, `pnpx.cmd`, `yarn.cmd`, `npm.cmd`, `bun.exe`, `bunx.cmd`, `docker.exe`, `git.exe`).
+- Avoided false-positive `MCP007` unsplit-command errors on space-containing absolute shim paths such as `C:\Program Files\nodejs\npx`, routing them cleanly to `MCP004`.
+
 ## [0.1.0] - 2026-12-19
 
 ### Added

@@ -1,0 +1,32 @@
+{
+  "mcpServers": {
+    "nvm-node": {
+      "command": "C:\\nvm4w\\nodejs\\npx.cmd",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:\\Workspaces\\demo"]
+    },
+    "nvm-program-files": {
+      "command": "C:\\Program Files\\nodejs\\npx.cmd",
+      "args": ["-y", "@modelcontextprotocol/server-memory"]
+    },
+    "scoop-uvx": {
+      "command": "C:\\Users\\demo\\scoop\\shims\\uvx.exe",
+      "args": ["mcp-server-sqlite", "--db-path", "C:\\Workspaces\\demo\\sample.db"]
+    },
+    "winget-uv": {
+      "command": "C:\\Users\\demo\\AppData\\Local\\Microsoft\\WinGet\\Links\\uv.exe",
+      "args": ["tool", "run", "mcp-server-fetch"]
+    },
+    "pnpm-cmd-shim": {
+      "command": "pnpm.cmd",
+      "args": ["dlx", "@modelcontextprotocol/server-everything"]
+    },
+    "bun-native": {
+      "command": "bun.exe",
+      "args": ["x", "@modelcontextprotocol/server-everything"]
+    },
+    "wsl-wrapper": {
+      "command": "wsl.exe",
+      "args": ["-d", "Ubuntu", "--cd", "/home/demo/app", "--", "node", "dist/server.js"]
+    }
+  }
+}

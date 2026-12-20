@@ -1,0 +1,32 @@
+{
+  "mcpServers": {
+    "nvm-extensionless": {
+      "command": "C:\\nvm4w\\nodejs\\npx",
+      "args": ["-y", "@modelcontextprotocol/server-memory"]
+    },
+    "nvm-progfiles-extensionless": {
+      "command": "C:\\Program Files\\nodejs\\npx",
+      "args": ["-y", "@modelcontextprotocol/server-memory"]
+    },
+    "bare-pnpm": {
+      "command": "pnpm",
+      "args": ["dlx", "@modelcontextprotocol/server-memory"]
+    },
+    "bare-bunx": {
+      "command": "bunx",
+      "args": ["@modelcontextprotocol/server-memory"]
+    },
+    "wsl-interactive-hang": {
+      "command": "wsl.exe",
+      "args": ["-d", "Ubuntu", "-u", "demo"]
+    },
+    "wsl-relative-cd": {
+      "command": "wsl.exe",
+      "args": ["-d", "Ubuntu", "--cd", "./workspace", "--", "node", "server.js"]
+    },
+    "winget-missing": {
+      "command": "C:\\Users\\demo\\AppData\\Local\\Microsoft\\WinGet\\Links\\missing-mcp.exe",
+      "args": []
+    }
+  }
+}

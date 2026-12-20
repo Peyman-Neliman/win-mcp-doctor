@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "win-mcp-doctor"
-version = "0.1.0"
+version = "0.1.1"
 description = "Read-only Windows diagnostics & SARIF linter for Model Context Protocol (MCP) configs and logs (Google Antigravity & Claude Desktop)."
 readme = "README.md"
 license = "MIT"

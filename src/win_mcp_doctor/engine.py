@@ -53,7 +53,35 @@ _RELATIVE_SCRIPT_EXTS = (
     ".db",
     ".sqlite",
 )
-_WINDOWS_SHIM_LAUNCHERS = frozenset({"npx", "npm", "pnpm", "yarn", "corepack"})
+_WINDOWS_SHIM_LAUNCHERS = frozenset(
+    {"npx", "npm", "pnpm", "pnpx", "yarn", "corepack", "bun", "bunx"}
+)
+_BARE_PATH_EXECUTABLES = frozenset(
+    {
+        "python.exe",
+        "node.exe",
+        "npx.cmd",
+        "npm.cmd",
+        "pnpm.cmd",
+        "pnpx.cmd",
+        "yarn.cmd",
+        "corepack.cmd",
+        "bun.exe",
+        "bun.cmd",
+        "bunx.exe",
+        "bunx.cmd",
+        "uv.exe",
+        "uvx.exe",
+        "cmd.exe",
+        "powershell.exe",
+        "pwsh.exe",
+        "wsl.exe",
+        "docker.exe",
+        "git.exe",
+    }
+)
+_WSL_VALUE_FLAGS = frozenset({"-d", "--distribution", "-u", "--user", "--cd", "--shell-type"})
+_WSL_BOOL_FLAGS = frozenset({"--system", "--no-launch"})
 _VALID_TRANSPORTS = frozenset(
     {"stdio", "http", "streamable-http", "streamablehttp", "sse", "ws", "websocket"}
 )
@@ -129,18 +157,38 @@ def _looks_like_relative_path(value: str) -> bool:
     return (
         v.lower().endswith(_RELATIVE_SCRIPT_EXTS)
         and not _WIN_DRIVE_PREFIX_RE.match(v)
-        and v.lower()
-        not in {
-            "python.exe",
-            "node.exe",
-            "npx.cmd",
-            "uv.exe",
-            "uvx.exe",
-            "cmd.exe",
-            "powershell.exe",
-            "pwsh.exe",
-        }
+        and v.lower() not in _BARE_PATH_EXECUTABLES
     )
+
+
+def _wsl_wrapper_info(args: Sequence[str]) -> tuple[bool, str | None]:
+    """Parse wsl.exe wrapper flags and return (has_target_command, cd_arg)."""
+    idx = 0
+    cd_arg: str | None = None
+    while idx < len(args):
+        tok = args[idx].strip()
+        low = tok.lower()
+        if low in {"--", "-e", "--exec"}:
+            return (idx + 1 < len(args) and bool(args[idx + 1].strip())), cd_arg
+        if low in _WSL_VALUE_FLAGS:
+            if low == "--cd" and idx + 1 < len(args):
+                cd_arg = args[idx + 1].strip()
+            idx += 2
+            continue
+        if low.startswith("--cd="):
+            cd_arg = tok.split("=", 1)[1].strip()
+            idx += 1
+            continue
+        if low in _WSL_BOOL_FLAGS or low.startswith(
+            ("--distribution=", "--user=", "--shell-type=")
+        ):
+            idx += 1
+            continue
+        if tok.startswith("-"):
+            idx += 1
+            continue
+        return True, cd_arg
+    return False, cd_arg
 
 
 def _resolve_executable_readonly(command: str, options: AuditOptions) -> tuple[bool, str | None]:
@@ -330,14 +378,34 @@ def _check_mcp003(cfg: ParsedConfig, findings: list[Finding]) -> None:
     for srv in cfg.servers:
         if srv.disabled:
             continue
-        has_abs_cwd = bool(srv.cwd and _is_absolute_path(srv.cwd))
-        if srv.cwd and not has_abs_cwd and not is_env_reference(srv.cwd):
+        cmd_base = Path(srv.command.strip().replace("\\", "/")).name.lower() if srv.command else ""
+        wsl_cd: str | None = None
+        if cmd_base in {"wsl", "wsl.exe"}:
+            _, wsl_cd = _wsl_wrapper_info(srv.args)
+        has_abs_cwd = bool(
+            (srv.cwd and _is_absolute_path(srv.cwd)) or (wsl_cd and _is_absolute_path(wsl_cd))
+        )
+        if srv.cwd and not _is_absolute_path(srv.cwd) and not is_env_reference(srv.cwd):
             findings.append(
                 _make_finding(
                     "MCP003",
                     (
                         f"Server '{srv.name}' uses relative 'cwd' path '{srv.cwd}'; "
                         "desktop MCP hosts may start in an unrelated working directory."
+                    ),
+                    cfg.path,
+                    line=srv.line,
+                    server_name=srv.name,
+                )
+            )
+
+        if wsl_cd and not _is_absolute_path(wsl_cd) and not is_env_reference(wsl_cd):
+            findings.append(
+                _make_finding(
+                    "MCP003",
+                    (
+                        f"Server '{srv.name}' passes relative '--cd' path '{wsl_cd}' to "
+                        f"'{cmd_base}'; use an absolute Linux or Windows path."
                     ),
                     cfg.path,
                     line=srv.line,
@@ -361,6 +429,8 @@ def _check_mcp003(cfg: ParsedConfig, findings: list[Finding]) -> None:
 
         if not has_abs_cwd:
             for idx, arg in enumerate(srv.args):
+                if wsl_cd is not None and arg.strip() == wsl_cd:
+                    continue
                 if _looks_like_relative_path(arg):
                     findings.append(
                         _make_finding(
@@ -403,6 +473,31 @@ def _check_mcp004(cfg: ParsedConfig, options: AuditOptions, findings: list[Findi
                     cfg.path,
                     line=srv.line,
                     server_name=srv.name,
+                )
+            )
+            continue
+
+        cmd_basename = Path(cmd.replace("\\", "/")).name.lower()
+        if (
+            win_mode
+            and _is_absolute_path(cmd)
+            and cmd_basename in _WINDOWS_SHIM_LAUNCHERS
+            and not Path(cmd_basename).suffix
+        ):
+            findings.append(
+                _make_finding(
+                    "MCP004",
+                    (
+                        f"Server '{srv.name}' points directly to extensionless Windows shim "
+                        f"'{cmd}'; CreateProcess cannot run POSIX shell shims without '.cmd'."
+                    ),
+                    cfg.path,
+                    line=srv.line,
+                    server_name=srv.name,
+                    severity=Severity.WARNING,
+                    remediation=(
+                        f"Use '{cmd}.cmd' (or the native '.exe' binary) instead of '{cmd}'."
+                    ),
                 )
             )
             continue
@@ -738,8 +833,10 @@ def _check_mcp007(cfg: ParsedConfig, findings: list[Finding]) -> None:
         # 3. Unsplit command + args stuffed into 'command'
         stripped = cmd.strip()
         if " " in stripped:
-            looks_like_path_with_spaces = _is_absolute_path(stripped) and bool(
-                _KNOWN_EXECUTABLES_EXT_RE.search(stripped)
+            last_segment = stripped.replace("/", "\\").rsplit("\\", 1)[-1]
+            looks_like_path_with_spaces = _is_absolute_path(stripped) and (
+                bool(_KNOWN_EXECUTABLES_EXT_RE.search(stripped))
+                or (" " not in last_segment and last_segment.lower() in _WINDOWS_SHIM_LAUNCHERS)
             )
             # Catch "C:\Program Files\nodejs\node.exe server.js" (extra token after .exe)
             has_trailing_args_after_ext = bool(
@@ -760,7 +857,7 @@ def _check_mcp007(cfg: ParsedConfig, findings: list[Finding]) -> None:
                     )
                 )
 
-        # 4. cmd / cmd.exe without /c or /k
+        # 4. cmd / cmd.exe without /c or /k, and wsl / wsl.exe without target command
         cmd_base = Path(stripped.replace("\\", "/")).name.lower()
         if cmd_base in {"cmd", "cmd.exe"}:
             first_arg = srv.args[0].lower() if srv.args else ""
@@ -776,6 +873,26 @@ def _check_mcp007(cfg: ParsedConfig, findings: list[Finding]) -> None:
                         line=srv.line,
                         server_name=srv.name,
                         severity=Severity.WARNING,
+                    )
+                )
+        elif cmd_base in {"wsl", "wsl.exe"}:
+            has_target_cmd, _ = _wsl_wrapper_info(srv.args)
+            if not has_target_cmd:
+                findings.append(
+                    _make_finding(
+                        "MCP007",
+                        (
+                            f"Server '{srv.name}' invokes '{cmd_base}' without a target command; "
+                            "WSL will start an interactive shell and hang stdio MCP hosts."
+                        ),
+                        cfg.path,
+                        line=srv.line,
+                        server_name=srv.name,
+                        severity=Severity.WARNING,
+                        remediation=(
+                            "Pass a target command after '--' or '-e', e.g. "
+                            "['-d', 'Ubuntu', '--', 'npx', '-y', '@example/mcp-server']."
+                        ),
                     )
                 )
 
