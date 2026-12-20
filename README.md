@@ -7,6 +7,8 @@
 
 **Read-only Windows diagnostics & SARIF linter for Model Context Protocol (MCP) configs and logs (Google Antigravity & Claude Desktop).**
 
+![win-mcp-doctor terminal demo](https://raw.githubusercontent.com/Peyman-Neliman/win-mcp-doctor/main/examples/demo.gif)
+
 ---
 
 ## Why win-mcp-doctor?
@@ -31,7 +33,6 @@ Local MCP setups on Windows break in subtle, repetitive ways that produce vague 
 `win-mcp-doctor` has **zero runtime dependencies** (Python 3.10+ stdlib only).
 
 ```powershell
-# Once published to PyPI (v0.1.0+):
 pip install win-mcp-doctor
 
 # Or install directly from a local checkout:
