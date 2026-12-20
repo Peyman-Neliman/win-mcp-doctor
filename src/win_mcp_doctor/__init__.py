@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 from win_mcp_doctor.engine import audit_targets
 from win_mcp_doctor.models import (

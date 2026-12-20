@@ -5,6 +5,14 @@ All notable changes to `win-mcp-doctor` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-20
+
+### Fixed
+- `MCP006` no longer raises ERROR-level false positives for settings that merely *name* a secret (`KEYBOARD_LAYOUT`, `PASSWORD_FILE`, `TOKEN_LIMIT`, `*_PATH`, `*_DIR`, ...) or whose value is a number, boolean or filesystem path. Known credential formats are still always flagged.
+- JSON and SARIF reports redact the Windows/POSIX user-home prefix from file paths (previously `C:\Users\<name>\...` from `--auto-discover` reached uploaded artifacts verbatim).
+- `--output` pointing at a directory or an unwritable path now exits `2` with an error message instead of a traceback (which exited `1`, i.e. "findings").
+- `MCP004` flags bare `npx` / `npm` (Windows script shims) even with `--no-path-check` or on non-Windows CI hosts.
+
 ## [0.1.1] - 2026-12-20
 
 ### Added

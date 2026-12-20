@@ -215,8 +215,16 @@ def _run_audit(args: argparse.Namespace) -> int:
 
     if args.output:
         out_path = Path(args.output)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(rendered + "\n", encoding="utf-8")
+        try:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(rendered + "\n", encoding="utf-8")
+        except OSError as exc:
+            print(
+                f"ERROR: Cannot write output file {redact_text(str(out_path))}: "
+                f"{exc.strerror or exc.__class__.__name__}",
+                file=sys.stderr,
+            )
+            return int(ExitCode.OPERATIONAL_ERROR)
     else:
         print(rendered)
 

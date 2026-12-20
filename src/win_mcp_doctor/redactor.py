@@ -86,12 +86,55 @@ _CLI_SECRET_FLAG_SPACE_RE = re.compile(
 )
 
 
+# Key suffixes that name a *pointer to* or *setting about* a secret, not the secret itself.
+_BENIGN_KEY_SUFFIXES: tuple[str, ...] = (
+    "_FILE",
+    "_PATH",
+    "_DIR",
+    "_LIMIT",
+    "_COUNT",
+    "_SIZE",
+    "_LENGTH",
+    "_TTL",
+    "_TIMEOUT",
+    "_HEADER",
+    "_NAME",
+    "_ID_FIELD",
+    "_LAYOUT",
+    "_MODE",
+    "_ENABLED",
+)
+_BENIGN_KEY_PREFIXES: tuple[str, ...] = ("KEYBOARD", "KEYMAP", "AUTHOR", "PASSTHROUGH", "BYPASS")
+_NON_SECRET_VALUE_RE = re.compile(
+    r"(?ix)^(?:-?\d+(?:\.\d+)?|true|false|yes|no|on|off|none|null"
+    r"|[a-z]:[\\/].*|\\\\.*|\.{0,2}/.*|~[\\/].*)$"
+)
+
+
+_WIN_USER_PATH_RE = re.compile(r"(?i)\b[A-Z]:[\\/]Users[\\/][^\\/\s\"']+")
+_POSIX_HOME_RE = re.compile(r"(?<![\w.])/(?:home|Users)/[^/\s\"']+")
+
+
+def redact_path(path_text: str) -> str:
+    """Replace Windows/POSIX user-home prefixes (which embed the username) with '~'."""
+    if not path_text:
+        return path_text
+    return _POSIX_HOME_RE.sub("~", _WIN_USER_PATH_RE.sub("~", path_text))
+
+
 def is_secret_key(name: str) -> bool:
     """Return True if a config key, env var, header, or query param name implies a secret."""
     normalized = name.strip().upper().replace("-", "_")
     if not normalized or normalized in _BENIGN_KEY_EXACT:
         return False
+    if normalized.startswith(_BENIGN_KEY_PREFIXES) or normalized.endswith(_BENIGN_KEY_SUFFIXES):
+        return False
     return bool(_SECRET_KEY_RE.search(normalized))
+
+
+def is_obviously_non_secret_value(value: str) -> bool:
+    """Numbers, booleans and filesystem paths are settings, not credentials."""
+    return bool(_NON_SECRET_VALUE_RE.match(value.strip()))
 
 
 def is_env_reference(value: str) -> bool:

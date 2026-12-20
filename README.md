@@ -1,4 +1,4 @@
-﻿# win-mcp-doctor
+# win-mcp-doctor
 
 [![CI](https://github.com/Peyman-Neliman/win-mcp-doctor/actions/workflows/ci.yml/badge.svg)](https://github.com/Peyman-Neliman/win-mcp-doctor/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/Peyman-Neliman/win-mcp-doctor/blob/main/LICENSE)
@@ -102,7 +102,7 @@ win-mcp-doctor audit --config examples/antigravity_mcp_config.json --no-path-che
 
 <!-- verify-cli: audit --config examples/antigravity_mcp_config.json --no-path-check --base-dir . -->
 ```text
-win-mcp-doctor v0.1.1 | configs=1 | logs=0 | servers=2
+win-mcp-doctor v0.1.2 | configs=1 | logs=0 | servers=2
 PASS: No MCP configuration or log issues detected.
 ```
 
@@ -114,7 +114,7 @@ win-mcp-doctor audit --config examples/antigravity_mcp_config.json --config exam
 
 <!-- verify-cli: audit --config examples/antigravity_mcp_config.json --config examples/claude_desktop_broken.json --no-path-check --base-dir . -->
 ```text
-win-mcp-doctor v0.1.1 | configs=2 | logs=0 | servers=5
+win-mcp-doctor v0.1.2 | configs=2 | logs=0 | servers=5
 --------------------------------------------------------------------------------
 SEVERITY  RULE    LOCATION                                SERVER         MESSAGE
 --------------------------------------------------------------------------------
@@ -124,11 +124,12 @@ WARNING   MCP008  examples/antigravity_mcp_config.json:1  legacy-remote  Cross-c
 WARNING   MCP008  examples/antigravity_mcp_config.json:1  quoted-script  Cross-client drift: server 'quoted-script' is defined in [examples/claude_desktop_broken.json (claude-desktop)] but missing from 'examples/antigravity_mcp_config.json' (antigravity).
 WARNING   MCP008  examples/claude_desktop_broken.json:1   docs-remote    Cross-client drift: server 'docs-remote' is defined in [examples/antigravity_mcp_config.json (antigravity)] but missing from 'examples/claude_desktop_broken.json' (claude-desktop).
 WARNING   MCP003  examples/claude_desktop_broken.json:3   filesystem     Server 'filesystem' passes relative path './relative-folder' in args[2] without an absolute 'cwd'.
+WARNING   MCP004  examples/claude_desktop_broken.json:3   filesystem     Server 'filesystem' invokes bare 'npx'; on Windows it exists only as 'npx.cmd', so shell-less MCP hosts hit 'spawn npx ENOENT'.
 WARNING   MCP008  examples/claude_desktop_broken.json:3   filesystem     Cross-client drift: server 'filesystem' differs between 'examples/antigravity_mcp_config.json' (antigravity) and 'examples/claude_desktop_broken.json' (claude-desktop) in field(s): command, args, env_keys.
 WARNING   MCP005  examples/claude_desktop_broken.json:14  legacy-remote  Server 'legacy-remote' uses deprecated legacy 'sse' transport; prefer Streamable HTTP ('http' / '/mcp').
 WARNING   MCP005  examples/claude_desktop_broken.json:14  legacy-remote  Server 'legacy-remote' uses unencrypted 'http://' for non-loopback host 'mcp.example.com'.
 --------------------------------------------------------------------------------
-FAIL: 2 error(s), 7 warning(s), 0 info(s).
+FAIL: 2 error(s), 8 warning(s), 0 info(s).
 ```
 
 ---

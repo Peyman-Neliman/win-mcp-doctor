@@ -23,9 +23,11 @@ from win_mcp_doctor.parser import parse_config_file, parse_log_file
 from win_mcp_doctor.redactor import (
     REDACTED,
     is_env_reference,
+    is_obviously_non_secret_value,
     is_secret_key,
     looks_like_secret_value,
     redact_args,
+    redact_path,
     redact_text,
     redact_url,
 )
@@ -56,6 +58,10 @@ _RELATIVE_SCRIPT_EXTS = (
 _WINDOWS_SHIM_LAUNCHERS = frozenset(
     {"npx", "npm", "pnpm", "pnpx", "yarn", "corepack", "bun", "bunx"}
 )
+# The Node.js Windows installer ships npm/npx only as script shims (npm.cmd, npx.cmd,
+# npm.ps1, ...). libuv's PATH search for shell-less spawn appends only .com/.exe,
+# so a bare "npx" fails on every Windows host regardless of what this host resolves.
+_ALWAYS_SCRIPT_SHIMS_ON_WINDOWS = frozenset({"npx", "npm"})
 _BARE_PATH_EXECUTABLES = frozenset(
     {
         "python.exe",
@@ -95,7 +101,9 @@ def _display_path(path: Path, base_dir: Path | None) -> str:
             return path.resolve().relative_to(base_dir.resolve()).as_posix()
         except ValueError:
             pass
-    return path.as_posix() if "/" in str(path) and "\\" not in str(path) else str(path)
+    shown = path.as_posix() if "/" in str(path) and "\\" not in str(path) else str(path)
+    # Never leak the local username into JSON/SARIF artifacts uploaded to CI.
+    return redact_path(shown)
 
 
 def _make_finding(
@@ -447,10 +455,9 @@ def _check_mcp003(cfg: ParsedConfig, findings: list[Finding]) -> None:
 
 
 def _check_mcp004(cfg: ParsedConfig, options: AuditOptions, findings: list[Finding]) -> None:
-    if not options.check_executables:
-        return
-
     win_mode = _is_windows_mode(options)
+    # Host resolution only says something about Windows when this host *is* Windows.
+    host_can_verify = options.check_executables and sys.platform.startswith("win")
     for srv in cfg.servers:
         if srv.disabled or not srv.command:
             continue
@@ -459,6 +466,29 @@ def _check_mcp004(cfg: ParsedConfig, options: AuditOptions, findings: list[Findi
         if not cmd or cmd.startswith(('"', "'")):
             continue
         if not _is_absolute_path(cmd) and " " in cmd:
+            continue
+
+        if win_mode and not host_can_verify and cmd.lower() in _ALWAYS_SCRIPT_SHIMS_ON_WINDOWS:
+            findings.append(
+                _make_finding(
+                    "MCP004",
+                    (
+                        f"Server '{srv.name}' invokes bare '{cmd}'; on Windows it exists only "
+                        f"as '{cmd}.cmd', so shell-less MCP hosts hit 'spawn {cmd} ENOENT'."
+                    ),
+                    cfg.path,
+                    line=srv.line,
+                    server_name=srv.name,
+                    severity=Severity.WARNING,
+                    remediation=(
+                        f"Use '{cmd}.cmd', its full path, or wrap with 'cmd' + "
+                        f"['/c', '{cmd}', ...]."
+                    ),
+                )
+            )
+            continue
+
+        if not options.check_executables:
             continue
 
         found, resolved = _resolve_executable_readonly(cmd, options)
@@ -671,7 +701,9 @@ def _check_mcp006(cfg: ParsedConfig, findings: list[Finding]) -> None:
         for env_key, env_val in sorted(srv.raw_env.items()):
             if is_env_reference(env_val):
                 continue
-            if is_secret_key(env_key) or looks_like_secret_value(env_val):
+            if looks_like_secret_value(env_val) or (
+                is_secret_key(env_key) and not is_obviously_non_secret_value(env_val)
+            ):
                 findings.append(
                     _make_finding(
                         "MCP006",

@@ -74,12 +74,16 @@ def test_cli_exit_codes_strict_disable_and_output_file(
     assert main(base_args) == int(ExitCode.CLEAN)
     out_normal = capsys.readouterr().out
     assert "MCP008" in out_normal
+    # Bare 'npx' in the Claude Desktop fixture is a Windows shim trap even without PATH checks
+    assert "MCP004" in out_normal
 
     assert main([*base_args, "--strict"]) == int(ExitCode.FINDINGS)
     assert "FAIL (strict):" in capsys.readouterr().out
 
-    # Disabling MCP008 makes strict pass cleanly
-    assert main([*base_args, "--strict", "--disable", "MCP008"]) == int(ExitCode.CLEAN)
+    # Disabling MCP008 and the static MCP004 shim warning makes strict pass cleanly
+    assert main([*base_args, "--strict", "--disable", "MCP008", "--disable", "MCP004"]) == int(
+        ExitCode.CLEAN
+    )
     assert "PASS:" in capsys.readouterr().out
 
     # Write SARIF to file via --output and validate SARIF 2.1.0 structure
