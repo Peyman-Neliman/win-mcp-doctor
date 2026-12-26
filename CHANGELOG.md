@@ -5,6 +5,19 @@ All notable changes to `win-mcp-doctor` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-27
+
+### Added
+- Rule **`MCP009`** (`category=package-and-wsl`):
+  - Detects non-existent official npm packages launched via `npx` / `pnpx` / `bunx` (directly or wrapped via `cmd /c` or `wsl.exe`, including `@version` tags and `-p`/`--package` flags) for official Python-only MCP servers (`@modelcontextprotocol/server-fetch`, `server-git`, `server-sqlite`, `server-time`, and `server-sentry`), reporting an `ERROR` with the exact `uvx mcp-server-*` replacement command (100% offline static lookup, zero network calls).
+  - Detects cross-boundary Windows/WSL path traps (`WARNING`): raw `/mnt/<drive>/...` paths in native Windows `command`, `cwd`, or `args` (including `--flag=/mnt/<drive>/...`), and raw Windows drive paths (`C:\...`, `D:/...`) passed to Linux binaries inside `wsl.exe` after `wsl.exe`'s own options (without false-positiving on valid `wsl.exe --cd C:\...`).
+- Synthetic example fixture `examples/npx_wsl_traps.json` and comprehensive regression suite `tests/test_v020_npx_and_wsl_traps.py`.
+
+### Fixed
+- `MCP004` never probes UNC or WSL network share executables (`\\wsl$\...`, `\\wsl.localhost\...`, `\\host\share\...`) via live OS filesystem checks, staying strictly offline and preventing SMB handshakes or Windows 11 `wsl.exe` installer popups when WSL is not installed.
+- Hardened `redact_path` and `redact_text` to scrub usernames from `/mnt/<drive>/Users/<name>/...`, `\\wsl$\<distro>\home\<name>\...`, `\\wsl.localhost\<distro>\home\<name>\...`, and `repr()`/JSON double-escaped Windows paths (`C:\\Users\\<name>\\...`) across `table`, `json`, and `sarif` outputs.
+- Default `tool_version` in `audit_targets()` now uses `win_mcp_doctor.__version__` instead of a stale hardcoded `"0.1.0"`.
+
 ## [0.1.2] - 2026-12-20
 
 ### Fixed

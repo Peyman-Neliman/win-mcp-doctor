@@ -1,4 +1,4 @@
-"""Authoritative registry of diagnostic rules MCP001 through MCP008."""
+"""Authoritative registry of diagnostic rules MCP001 through MCP009."""
 
 from __future__ import annotations
 
@@ -135,6 +135,25 @@ RULES: tuple[RuleSpec, ...] = (
             "configs or intentionally remove stale entries from the older config."
         ),
         help_uri=f"{HELP_BASE_URI}-mcp008",
+    ),
+    RuleSpec(
+        rule_id="MCP009",
+        title="Non-Existent npx MCP Package or WSL Path Trap",
+        default_severity=Severity.ERROR,
+        category="package-and-wsl",
+        summary=(
+            "Detects non-existent official npm packages launched via npx/pnpx/bunx "
+            "(Python-only official MCP servers such as server-fetch, server-git, "
+            "server-sqlite, server-time, and server-sentry) and cross-boundary "
+            "Windows/WSL path traps (/mnt/<drive>/... in native Windows commands or "
+            "C:\\... paths passed to Linux binaries inside wsl.exe)."
+        ),
+        remediation=(
+            "Replace non-existent @modelcontextprotocol/server-* npm packages with "
+            "their official Python 'uvx mcp-server-*' equivalents, and use native "
+            "Windows paths for Windows binaries or '/mnt/<drive>/...' paths inside WSL."
+        ),
+        help_uri=f"{HELP_BASE_URI}-mcp009",
     ),
 )
 

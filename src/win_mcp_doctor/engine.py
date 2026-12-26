@@ -1,4 +1,4 @@
-"""Deterministic rule evaluation engine for win-mcp-doctor (MCP001-MCP008)."""
+"""Deterministic rule evaluation engine for win-mcp-doctor (MCP001-MCP009)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
+from win_mcp_doctor import __version__
 from win_mcp_doctor.models import (
     AuditOptions,
     AuditReport,
@@ -36,6 +37,8 @@ from win_mcp_doctor.rules import RULES_BY_ID
 _WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
 _WIN_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
 _UNC_PATH_RE = re.compile(r"^\\\\[^\\]+\\[^\\]+")
+_LOCAL_EXTENDED_DRIVE_RE = re.compile(r"^\\\\[?.]\\[A-Za-z]:[\\/]")
+_SLASH_UNC_PATH_RE = re.compile(r"^(?:\\\\|//)[^\\/]+[\\/][^\\/]+")
 _RAW_UNESCAPED_WIN_RE = re.compile(r'"[^"\r\n]*[A-Za-z]:\\(?!\\)[^"\r\n]*"')
 _CONTROL_CHAR_RE = re.compile(r"[\x07\x08\x09\x0a\x0c\x0d]")
 _RELATIVE_SCRIPT_EXTS = (
@@ -88,6 +91,48 @@ _BARE_PATH_EXECUTABLES = frozenset(
 )
 _WSL_VALUE_FLAGS = frozenset({"-d", "--distribution", "-u", "--user", "--cd", "--shell-type"})
 _WSL_BOOL_FLAGS = frozenset({"--system", "--no-launch"})
+_WSL_MNT_PATH_RE = re.compile(r"^/mnt/([A-Za-z])(?:/|$)")
+_NPX_RUNNERS = frozenset({"npx", "pnpx", "bunx"})
+_NPX_PACKAGE_FLAGS = frozenset({"-p", "--package"})
+_NPX_VALUE_FLAGS = frozenset(
+    {
+        "-c",
+        "--call",
+        "--cache",
+        "--userconfig",
+        "--registry",
+        "-w",
+        "--workspace",
+        "--prefix",
+        "-n",
+        "--node-arg",
+        "--shell",
+        "--cwd",
+    }
+)
+# Official MCP servers that exist only as Python packages (PyPI / uvx), not on npm.
+_NONEXISTENT_NPM_MCP_PACKAGES: dict[str, tuple[str, str]] = {
+    "@modelcontextprotocol/server-fetch": (
+        "uvx mcp-server-fetch",
+        "python -m mcp_server_fetch",
+    ),
+    "@modelcontextprotocol/server-git": (
+        "uvx mcp-server-git",
+        "python -m mcp_server_git",
+    ),
+    "@modelcontextprotocol/server-sqlite": (
+        "uvx mcp-server-sqlite",
+        "python -m mcp_server_sqlite",
+    ),
+    "@modelcontextprotocol/server-time": (
+        "uvx mcp-server-time",
+        "python -m mcp_server_time",
+    ),
+    "@modelcontextprotocol/server-sentry": (
+        "uvx mcp-server-sentry",
+        "python -m mcp_server_sentry",
+    ),
+}
 _VALID_TRANSPORTS = frozenset(
     {"stdio", "http", "streamable-http", "streamablehttp", "sse", "ws", "websocket"}
 )
@@ -125,9 +170,16 @@ def _make_finding(
         path=path,
         line=max(1, line),
         server_name=server_name,
-        remediation=remediation if remediation is not None else spec.remediation,
+        remediation=redact_text(remediation) if remediation is not None else spec.remediation,
         evidence=redact_text(evidence) if evidence else None,
     )
+
+
+def _is_unc_network_path(value: str) -> bool:
+    """Return True for UNC or WSL network paths (excluding local \\\\?\\C:\\ drive paths)."""
+    if not value or _LOCAL_EXTENDED_DRIVE_RE.match(value):
+        return False
+    return bool(_SLASH_UNC_PATH_RE.match(value))
 
 
 def _is_absolute_path(value: str) -> bool:
@@ -169,15 +221,17 @@ def _looks_like_relative_path(value: str) -> bool:
     )
 
 
-def _wsl_wrapper_info(args: Sequence[str]) -> tuple[bool, str | None]:
-    """Parse wsl.exe wrapper flags and return (has_target_command, cd_arg)."""
+def _wsl_parse_args(args: Sequence[str]) -> tuple[int | None, str | None]:
+    """Parse wsl.exe wrapper flags and return (target_command_index, cd_arg)."""
     idx = 0
     cd_arg: str | None = None
     while idx < len(args):
         tok = args[idx].strip()
         low = tok.lower()
         if low in {"--", "-e", "--exec"}:
-            return (idx + 1 < len(args) and bool(args[idx + 1].strip())), cd_arg
+            if idx + 1 < len(args) and bool(args[idx + 1].strip()):
+                return idx + 1, cd_arg
+            return None, cd_arg
         if low in _WSL_VALUE_FLAGS:
             if low == "--cd" and idx + 1 < len(args):
                 cd_arg = args[idx + 1].strip()
@@ -195,8 +249,168 @@ def _wsl_wrapper_info(args: Sequence[str]) -> tuple[bool, str | None]:
         if tok.startswith("-"):
             idx += 1
             continue
-        return True, cd_arg
-    return False, cd_arg
+        return idx, cd_arg
+    return None, cd_arg
+
+
+def _wsl_wrapper_info(args: Sequence[str]) -> tuple[bool, str | None]:
+    """Parse wsl.exe wrapper flags and return (has_target_command, cd_arg)."""
+    target_idx, cd_arg = _wsl_parse_args(args)
+    return target_idx is not None, cd_arg
+
+
+def _command_stem(command: str) -> str:
+    """Return lowercased command basename with Windows executable/script extensions stripped."""
+    base = Path(command.strip().strip("'\"").replace("\\", "/")).name.lower()
+    for ext in (".exe", ".cmd", ".bat", ".ps1", ".com"):
+        if base.endswith(ext):
+            return base[: -len(ext)]
+    return base
+
+
+def _unwrap_cmd_wrapper(args: Sequence[str]) -> tuple[str, tuple[str, ...]] | None:
+    """Extract (inner_command, inner_args) from cmd.exe /c ... arguments."""
+    for idx, raw_tok in enumerate(args):
+        if raw_tok.strip().lower() in {"/c", "/k"}:
+            tail = [a for a in args[idx + 1 :] if a.strip()]
+            if not tail:
+                return None
+            if len(tail) == 1 and " " in tail[0].strip() and not _is_absolute_path(tail[0].strip()):
+                parts = [p.strip("'\"") for p in tail[0].split() if p.strip("'\"")]
+                if not parts:
+                    return None
+                return parts[0], tuple(parts[1:])
+            return tail[0], tuple(tail[1:])
+    return None
+
+
+def _normalize_npm_package_name(raw_spec: str) -> str:
+    """Strip any trailing @version tag from an npm package spec while preserving @scope/name."""
+    spec = raw_spec.strip().strip("'\"")
+    if not spec:
+        return ""
+    if spec.startswith("@"):
+        slash_idx = spec.find("/")
+        if slash_idx != -1:
+            at_idx = spec.find("@", slash_idx + 1)
+            if at_idx != -1:
+                spec = spec[:at_idx]
+    elif "@" in spec:
+        spec = spec.split("@", 1)[0]
+    return spec.lower()
+
+
+def _extract_npm_packages(runner_args: Sequence[str]) -> list[tuple[str, str]]:
+    """Extract (raw_spec, normalized_name) package arguments passed to npx/pnpx/bunx."""
+    found: list[tuple[str, str]] = []
+    idx = 0
+    while idx < len(runner_args):
+        tok = runner_args[idx].strip()
+        if not tok:
+            idx += 1
+            continue
+        low = tok.lower()
+        if tok == "--":
+            if idx + 1 < len(runner_args):
+                raw_pkg = runner_args[idx + 1].strip()
+                norm = _normalize_npm_package_name(raw_pkg)
+                if norm:
+                    found.append((raw_pkg, norm))
+            break
+        if low in _NPX_PACKAGE_FLAGS:
+            if idx + 1 < len(runner_args):
+                raw_pkg = runner_args[idx + 1].strip()
+                norm = _normalize_npm_package_name(raw_pkg)
+                if norm:
+                    found.append((raw_pkg, norm))
+            idx += 2
+            continue
+        if low.startswith(("--package=", "-p=")):
+            raw_pkg = tok.split("=", 1)[1].strip()
+            norm = _normalize_npm_package_name(raw_pkg)
+            if norm:
+                found.append((raw_pkg, norm))
+            idx += 1
+            continue
+        if low in _NPX_VALUE_FLAGS:
+            idx += 2
+            continue
+        if tok.startswith("-"):
+            idx += 1
+            continue
+        norm = _normalize_npm_package_name(tok)
+        if norm:
+            found.append((tok, norm))
+        break
+    return found
+
+
+def _resolve_npm_runner(command: str, args: Sequence[str]) -> tuple[str, tuple[str, ...]] | None:
+    """Resolve an npm runner (npx/pnpx/bunx or pnpm dlx/bun x/npm exec), unwrapping cmd/wsl."""
+    cur_cmd = command.strip()
+    cur_args = tuple(args)
+
+    for _ in range(2):
+        stem = _command_stem(cur_cmd)
+        if stem == "cmd":
+            unwrapped = _unwrap_cmd_wrapper(cur_args)
+            if unwrapped is None:
+                return None
+            cur_cmd, cur_args = unwrapped
+            continue
+        if stem == "wsl":
+            target_idx, _ = _wsl_parse_args(cur_args)
+            if target_idx is None:
+                return None
+            cur_cmd = cur_args[target_idx]
+            cur_args = cur_args[target_idx + 1 :]
+            continue
+        break
+
+    stem = _command_stem(cur_cmd)
+    if stem in _NPX_RUNNERS:
+        return Path(cur_cmd.strip().strip("'\"").replace("\\", "/")).name or stem, cur_args
+    if stem == "pnpm" and cur_args and cur_args[0].strip().lower() == "dlx":
+        return "pnpm dlx", cur_args[1:]
+    if stem == "bun" and cur_args and cur_args[0].strip().lower() == "x":
+        return "bun x", cur_args[1:]
+    if stem == "npm" and cur_args and cur_args[0].strip().lower() == "exec":
+        return "npm exec", cur_args[1:]
+    return None
+
+
+def _extract_wsl_mnt_path(value: str) -> str | None:
+    """Return a raw /mnt/<drive>/... WSL mount path from an arg or --flag=value."""
+    v = value.strip().strip("'\"")
+    if not v or "://" in v:
+        return None
+    candidate = v.split("=", 1)[1].strip().strip("'\"") if v.startswith("-") and "=" in v else v
+    if _WSL_MNT_PATH_RE.match(candidate):
+        return candidate
+    return None
+
+
+def _extract_win_drive_path(value: str) -> str | None:
+    """Return a raw Windows drive path (C:\\... or C:/...) from an arg or --flag=value."""
+    v = value.strip().strip("'\"")
+    if not v or "://" in v:
+        return None
+    candidate = v.split("=", 1)[1].strip().strip("'\"") if v.startswith("-") and "=" in v else v
+    if _WIN_DRIVE_RE.match(candidate):
+        return candidate
+    return None
+
+
+def _wsl_to_windows_hint(mnt_path: str) -> str:
+    drive = mnt_path[5].upper()
+    rest = mnt_path[7:].replace("/", "\\") if len(mnt_path) > 6 else ""
+    return f"{drive}:\\{rest}" if rest else f"{drive}:\\"
+
+
+def _windows_to_wsl_hint(win_path: str) -> str:
+    drive = win_path[0].lower()
+    rest = win_path[2:].replace("\\", "/").lstrip("/")
+    return f"/mnt/{drive}/{rest}" if rest else f"/mnt/{drive}"
 
 
 def _resolve_executable_readonly(command: str, options: AuditOptions) -> tuple[bool, str | None]:
@@ -222,9 +436,10 @@ def _resolve_executable_readonly(command: str, options: AuditOptions) -> tuple[b
                     return True, f"{cmd}{ext}"
         return False, None
 
-    # 2. Absolute path filesystem check (read-only)
+    # 2. Absolute path filesystem check (read-only; never probe UNC/WSL network paths)
     if _is_absolute_path(cmd):
-        # Read-only existence check for absolute executable path
+        if _is_unc_network_path(cmd):
+            return False, None
         p = Path(cmd)
         return p.is_file(), str(p) if p.is_file() else None
 
@@ -489,6 +704,27 @@ def _check_mcp004(cfg: ParsedConfig, options: AuditOptions, findings: list[Findi
             continue
 
         if not options.check_executables:
+            continue
+
+        if options.known_paths is None and _is_unc_network_path(cmd):
+            findings.append(
+                _make_finding(
+                    "MCP004",
+                    (
+                        f"Server '{srv.name}' uses a UNC or WSL network executable path "
+                        f"'{cmd}'; skipped live filesystem probe to stay strictly offline "
+                        "(avoids SMB network access and Windows WSL stub triggers)."
+                    ),
+                    cfg.path,
+                    line=srv.line,
+                    server_name=srv.name,
+                    severity=Severity.WARNING,
+                    remediation=(
+                        "Use a local Windows executable path (or invoke 'wsl.exe' with a "
+                        "Linux binary path) instead of a UNC/WSL network share path."
+                    ),
+                )
+            )
             continue
 
         found, resolved = _resolve_executable_readonly(cmd, options)
@@ -1053,12 +1289,180 @@ def _apply_log_seeds(seeds: Sequence[LogFindingSeed], findings: list[Finding]) -
             )
 
 
+def _check_mcp009(cfg: ParsedConfig, options: AuditOptions, findings: list[Finding]) -> None:
+    win_mode = _is_windows_mode(options)
+    for srv in cfg.servers:
+        if srv.disabled or not srv.command:
+            continue
+
+        # Check A: Non-existent official npm packages launched via npx/pnpx/bunx (offline lookup)
+        runner_info = _resolve_npm_runner(srv.command, srv.args)
+        if runner_info is not None:
+            runner_label, runner_args = runner_info
+            seen_pkgs: set[str] = set()
+            for raw_pkg, norm_pkg in _extract_npm_packages(runner_args):
+                if norm_pkg in seen_pkgs:
+                    continue
+                replacement = _NONEXISTENT_NPM_MCP_PACKAGES.get(norm_pkg)
+                if replacement is not None:
+                    seen_pkgs.add(norm_pkg)
+                    uvx_cmd, py_cmd = replacement
+                    uvx_pkg = uvx_cmd.split()[-1]
+                    findings.append(
+                        _make_finding(
+                            "MCP009",
+                            (
+                                f"Server '{srv.name}' invokes non-existent npm package "
+                                f"'{norm_pkg}' via '{runner_label}'; the official MCP server "
+                                f"is Python-only — use '{uvx_cmd}' (or '{py_cmd}') instead."
+                            ),
+                            cfg.path,
+                            line=srv.line,
+                            server_name=srv.name,
+                            severity=Severity.ERROR,
+                            remediation=(
+                                f"Replace '{runner_label}' + '{norm_pkg}' with 'command': 'uvx' "
+                                f"and 'args': ['{uvx_pkg}', ...] (or '{py_cmd}')."
+                            ),
+                            evidence=f"{runner_label} {raw_pkg}",
+                        )
+                    )
+
+        # Determine whether this server is a WSL wrapper (directly or via cmd /c wsl.exe)
+        cmd_stem = _command_stem(srv.command)
+        wsl_args: Sequence[str] | None = None
+        wsl_label = Path(srv.command.strip().replace("\\", "/")).name or "wsl.exe"
+        if cmd_stem == "wsl":
+            wsl_args = srv.args
+        elif cmd_stem == "cmd":
+            unwrapped = _unwrap_cmd_wrapper(srv.args)
+            if unwrapped is not None and _command_stem(unwrapped[0]) == "wsl":
+                wsl_label = Path(unwrapped[0].strip().replace("\\", "/")).name or "wsl.exe"
+                wsl_args = unwrapped[1]
+
+        # Check B Case 2: Raw Windows drive path passed to Linux binary inside wsl.exe
+        if wsl_args is not None:
+            target_idx, _ = _wsl_parse_args(wsl_args)
+            if target_idx is not None:
+                inner_cmd = wsl_args[target_idx].strip()
+                arg_offset = 0 if cmd_stem == "wsl" else (len(srv.args) - len(wsl_args))
+                for rel_idx, raw_arg in enumerate(wsl_args[target_idx:], start=target_idx):
+                    win_path = _extract_win_drive_path(raw_arg)
+                    if win_path is None:
+                        continue
+                    wsl_hint = _windows_to_wsl_hint(win_path)
+                    shown_idx = arg_offset + rel_idx
+                    if rel_idx == target_idx:
+                        msg = (
+                            f"Server '{srv.name}' passes raw Windows drive path '{win_path}' "
+                            f"as the inner executable in args[{shown_idx}] to '{wsl_label}'; "
+                            "Linux binaries inside WSL expect '/mnt/<drive>/...' paths."
+                        )
+                    else:
+                        msg = (
+                            f"Server '{srv.name}' passes raw Windows drive path '{win_path}' "
+                            f"in args[{shown_idx}] to Linux command '{inner_cmd}' inside "
+                            f"'{wsl_label}'; Linux binaries inside WSL expect '/mnt/<drive>/...' "
+                            "paths."
+                        )
+                    findings.append(
+                        _make_finding(
+                            "MCP009",
+                            msg,
+                            cfg.path,
+                            line=srv.line,
+                            server_name=srv.name,
+                            severity=Severity.WARNING,
+                            remediation=(
+                                f"Convert '{win_path}' to a WSL mount path (e.g. '{wsl_hint}') "
+                                "or translate it with 'wslpath'."
+                            ),
+                            evidence=f"args[{shown_idx}]={raw_arg}",
+                        )
+                    )
+            continue
+
+        # Check B Case 1: Raw /mnt/<drive>/... WSL path in a native Windows server
+        if win_mode:
+            cmd_name = Path(srv.command.strip().replace("\\", "/")).name or srv.command.strip()
+            cmd_mnt = _extract_wsl_mnt_path(srv.command)
+            if cmd_mnt is not None:
+                native_hint = _wsl_to_windows_hint(cmd_mnt)
+                findings.append(
+                    _make_finding(
+                        "MCP009",
+                        (
+                            f"Server '{srv.name}' sets WSL mount path '{cmd_mnt}' as 'command'; "
+                            "native Windows executables cannot resolve '/mnt/<drive>/' paths."
+                        ),
+                        cfg.path,
+                        line=srv.line,
+                        server_name=srv.name,
+                        severity=Severity.WARNING,
+                        remediation=(
+                            f"Use a native Windows path (e.g. '{native_hint}') or launch the "
+                            "Linux binary via 'wsl.exe'."
+                        ),
+                        evidence=f"command={srv.command}",
+                    )
+                )
+
+            if srv.cwd:
+                cwd_mnt = _extract_wsl_mnt_path(srv.cwd)
+                if cwd_mnt is not None:
+                    native_hint = _wsl_to_windows_hint(cwd_mnt)
+                    findings.append(
+                        _make_finding(
+                            "MCP009",
+                            (
+                                f"Server '{srv.name}' sets WSL mount path '{cwd_mnt}' as 'cwd' "
+                                f"for native Windows command '{cmd_name}'; Windows executables "
+                                "cannot resolve '/mnt/<drive>/' paths."
+                            ),
+                            cfg.path,
+                            line=srv.line,
+                            server_name=srv.name,
+                            severity=Severity.WARNING,
+                            remediation=(
+                                f"Use a native Windows path (e.g. '{native_hint}') or run the "
+                                "server via 'wsl.exe --cd ...'."
+                            ),
+                            evidence=f"cwd={srv.cwd}",
+                        )
+                    )
+
+            for idx, arg in enumerate(srv.args):
+                arg_mnt = _extract_wsl_mnt_path(arg)
+                if arg_mnt is None:
+                    continue
+                native_hint = _wsl_to_windows_hint(arg_mnt)
+                findings.append(
+                    _make_finding(
+                        "MCP009",
+                        (
+                            f"Server '{srv.name}' passes WSL mount path '{arg_mnt}' in "
+                            f"args[{idx}] to native Windows command '{cmd_name}'; Windows "
+                            "executables cannot resolve '/mnt/<drive>/' paths."
+                        ),
+                        cfg.path,
+                        line=srv.line,
+                        server_name=srv.name,
+                        severity=Severity.WARNING,
+                        remediation=(
+                            f"Use a native Windows path (e.g. '{native_hint}') or run the "
+                            "server inside WSL via 'wsl.exe'."
+                        ),
+                        evidence=f"args[{idx}]={arg}",
+                    )
+                )
+
+
 def audit_targets(
     config_paths: Sequence[Path],
     log_paths: Sequence[Path] = (),
     *,
     options: AuditOptions | None = None,
-    tool_version: str = "0.1.0",
+    tool_version: str = __version__,
 ) -> AuditReport:
     """Audit one or more MCP config files and optional log files read-only."""
     opts = options if options is not None else AuditOptions()
@@ -1096,6 +1500,8 @@ def audit_targets(
                 _check_mcp006(cfg, raw_findings)
             if "MCP007" not in disabled:
                 _check_mcp007(cfg, raw_findings)
+            if "MCP009" not in disabled:
+                _check_mcp009(cfg, opts, raw_findings)
 
     if "MCP008" not in disabled:
         _check_mcp008(parsed_configs, raw_findings)

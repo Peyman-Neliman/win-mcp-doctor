@@ -127,7 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # rules subcommand
     rules_p = subparsers.add_parser(
-        "rules", help="List all built-in diagnostic rules (MCP001-MCP008)."
+        "rules", help="List all built-in diagnostic rules (MCP001-MCP009)."
     )
     rules_p.add_argument(
         "--format",

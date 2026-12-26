@@ -23,6 +23,7 @@ Local MCP setups on Windows break in subtle, repetitive ways that produce vague 
 - **Plaintext secrets** (`MCP006`) accidentally stored in `env`, `headers`, URLs, or CLI `args`
 - **Malformed Windows quoting & `.ps1` traps** (`MCP007`) where quoted `command` strings or direct `.ps1` paths fail to spawn
 - **Cross-client drift** (`MCP008`) between Google Antigravity (`~/.gemini/config/mcp_config.json`, `.agents/mcp_config.json`) and Claude Desktop (`%APPDATA%\Claude\claude_desktop_config.json`)
+- **Non-existent `npx` MCP packages & WSL path traps** (`MCP009`) where Python-only official servers (`@modelcontextprotocol/server-fetch`, `server-git`, `server-sqlite`, `server-time`, `server-sentry`) are invoked via `npx`, or `/mnt/<drive>/...` and `C:\...` paths cross the Windows/WSL boundary
 
 `win-mcp-doctor` audits configs and `mcp*.log` files **strictly read-only**, **never executes configured commands**, **redacts every detected secret**, and emits `table`, `json`, or **SARIF 2.1.0** for GitHub Code Scanning.
 
@@ -82,16 +83,17 @@ win-mcp-doctor rules
 
 <!-- verify-cli: rules -->
 ```text
-RULE    SEVERITY  CATEGORY       TITLE
+RULE    SEVERITY  CATEGORY         TITLE
 ------------------------------------------------------------------------
-MCP001  ERROR     syntax         Invalid JSON or UTF-8 BOM
-MCP002  ERROR     windows-paths  Unescaped Windows Backslashes
-MCP003  WARNING   windows-paths  Relative Path Where Absolute Path Required
-MCP004  ERROR     runtime        Missing Executable Resolution (spawn ENOENT)
-MCP005  WARNING   transport      Remote Transport Validation (/sse vs /mcp)
-MCP006  ERROR     security       Plaintext Secrets in Config
-MCP007  WARNING   windows-shell  Malformed Windows Quoting or Shell Wrapper
-MCP008  WARNING   drift          Cross-Client Config Drift
+MCP001  ERROR     syntax           Invalid JSON or UTF-8 BOM
+MCP002  ERROR     windows-paths    Unescaped Windows Backslashes
+MCP003  WARNING   windows-paths    Relative Path Where Absolute Path Required
+MCP004  ERROR     runtime          Missing Executable Resolution (spawn ENOENT)
+MCP005  WARNING   transport        Remote Transport Validation (/sse vs /mcp)
+MCP006  ERROR     security         Plaintext Secrets in Config
+MCP007  WARNING   windows-shell    Malformed Windows Quoting or Shell Wrapper
+MCP008  WARNING   drift            Cross-Client Config Drift
+MCP009  ERROR     package-and-wsl  Non-Existent npx MCP Package or WSL Path Trap
 ```
 
 ### 2. Audit a Clean Windows Config (`exit 0`)
@@ -102,7 +104,7 @@ win-mcp-doctor audit --config examples/antigravity_mcp_config.json --no-path-che
 
 <!-- verify-cli: audit --config examples/antigravity_mcp_config.json --no-path-check --base-dir . -->
 ```text
-win-mcp-doctor v0.1.2 | configs=1 | logs=0 | servers=2
+win-mcp-doctor v0.2.0 | configs=1 | logs=0 | servers=2
 PASS: No MCP configuration or log issues detected.
 ```
 
@@ -114,7 +116,7 @@ win-mcp-doctor audit --config examples/antigravity_mcp_config.json --config exam
 
 <!-- verify-cli: audit --config examples/antigravity_mcp_config.json --config examples/claude_desktop_broken.json --no-path-check --base-dir . -->
 ```text
-win-mcp-doctor v0.1.2 | configs=2 | logs=0 | servers=5
+win-mcp-doctor v0.2.0 | configs=2 | logs=0 | servers=5
 --------------------------------------------------------------------------------
 SEVERITY  RULE    LOCATION                                SERVER         MESSAGE
 --------------------------------------------------------------------------------
@@ -132,9 +134,29 @@ WARNING   MCP005  examples/claude_desktop_broken.json:14  legacy-remote  Server 
 FAIL: 2 error(s), 8 warning(s), 0 info(s).
 ```
 
+### 4. Non-Existent `npx` MCP Packages & Windows/WSL Path Traps (`exit 1`)
+
+```powershell
+win-mcp-doctor audit --config examples/npx_wsl_traps.json --no-path-check --base-dir .
+```
+
+<!-- verify-cli: audit --config examples/npx_wsl_traps.json --no-path-check --base-dir . -->
+```text
+win-mcp-doctor v0.2.0 | configs=1 | logs=0 | servers=5
+----------------------------------------------------------------------------------
+SEVERITY  RULE    LOCATION                        SERVER                   MESSAGE
+----------------------------------------------------------------------------------
+ERROR     MCP009  examples/npx_wsl_traps.json:3   fetch-wrong-npx          Server 'fetch-wrong-npx' invokes non-existent npm package '@modelcontextprotocol/server-fetch' via 'npx.cmd'; the official MCP server is Python-only — use 'uvx mcp-server-fetch' (or 'python -m mcp_server_fetch') instead.
+ERROR     MCP009  examples/npx_wsl_traps.json:10  git-cmd-wrapper          Server 'git-cmd-wrapper' invokes non-existent npm package '@modelcontextprotocol/server-git' via 'npx'; the official MCP server is Python-only — use 'uvx mcp-server-git' (or 'python -m mcp_server_git') instead.
+WARNING   MCP009  examples/npx_wsl_traps.json:21  win-with-wsl-mnt-path    Server 'win-with-wsl-mnt-path' passes WSL mount path '/mnt/c/Workspaces/demo/server.js' in args[0] to native Windows command 'node.exe'; Windows executables cannot resolve '/mnt/<drive>/' paths.
+WARNING   MCP009  examples/npx_wsl_traps.json:27  wsl-with-win-drive-path  Server 'wsl-with-win-drive-path' passes raw Windows drive path 'C:\Workspaces\demo\server.js' in args[3] to Linux command 'node' inside 'wsl.exe'; Linux binaries inside WSL expect '/mnt/<drive>/...' paths.
+----------------------------------------------------------------------------------
+FAIL: 2 error(s), 2 warning(s), 0 info(s).
+```
+
 ---
 
-## Rules (`MCP001`–`MCP008`)
+## Rules (`MCP001`–`MCP009`)
 
 | Rule | Default Severity | Category | What It Checks |
 | :--- | :---: | :--- | :--- |
@@ -146,6 +168,7 @@ FAIL: 2 error(s), 8 warning(s), 0 info(s).
 | **`MCP006`** | `error` | `security` | Hardcoded plaintext secrets in `env`, `headers`, URLs, and CLI `args`. Recommends `${ENV_VAR}`, Windows Credential Manager, or `.mcpb` secret storage. |
 | **`MCP007`** | `warning` / `error` | `windows-shell` | Embedded quotes in `command`, unsplit command+args strings, direct `.ps1` invocation without `powershell.exe`, `cmd.exe` without `/c`, and unbalanced quotes. |
 | **`MCP008`** | `warning` | `drift` | Cross-client config drift across multiple MCP config files (missing servers or diverging `command`, `args`, `url`, `transport`, or `env`/`header` key sets). |
+| **`MCP009`** | `error` / `warning` | `package-and-wsl` | Non-existent official npm packages launched via `npx`/`pnpx`/`bunx` (`@modelcontextprotocol/server-fetch`, `server-git`, `server-sqlite`, `server-time`, `server-sentry` -> Python `uvx`) and cross-boundary Windows/WSL path traps (`/mnt/<drive>/...` in native Windows commands or `C:\...` inside `wsl.exe`). |
 
 ---
 
@@ -171,7 +194,8 @@ See [`SECURITY.md`](SECURITY.md) for the full threat model and Private Vulnerabi
 ## Roadmap to `v1.0.0`
 
 - **`v0.1.0`:** Core `MCP001`–`MCP008` rules, Windows path/quoting/shim diagnostics, Antigravity + Claude Desktop drift detection, log correlation, secret redaction canaries, `table`/`json`/`sarif` outputs.
-- **`v0.2.0`:** Optional config file (`.win-mcp-doctor.toml`) for per-repo rule severity overrides and ignore globs, plus VS Code (`.vscode/mcp.json`) and Cursor client parsers.
+- **`v0.2.0`:** Rule `MCP009` (non-existent official `npx` MCP packages & cross-boundary Windows/WSL path traps) plus hardened WSL and double-escaped home-path redaction across all output formats.
+- **`v0.3.0`:** Optional config file (`.win-mcp-doctor.toml`) for per-repo rule severity overrides and ignore globs, plus VS Code (`.vscode/mcp.json`) and Cursor client parsers.
 - **`v0.5.0`:** Optional `--fix-dry-run` unified diff preview generator (strictly read-only preview of safe JSON/backslash/quoting fixes; never auto-writes secrets).
 - **`v1.0.0`:** Stabilized JSON/SARIF output schema, reusable GitHub Action wrapper for PR Code Scanning annotations, and long-term SemVer commitment.
 

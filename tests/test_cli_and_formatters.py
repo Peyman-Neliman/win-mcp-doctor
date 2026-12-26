@@ -38,8 +38,8 @@ def test_cli_version_and_rules_subcommands(capsys: pytest.CaptureFixture[str]) -
 
     assert main(["rules", "--format", "json"]) == int(ExitCode.CLEAN)
     rules_data = json.loads(capsys.readouterr().out)
-    assert len(rules_data) == 8
-    assert [r["rule_id"] for r in rules_data] == [f"MCP00{i}" for i in range(1, 9)]
+    assert len(rules_data) == 9
+    assert [r["rule_id"] for r in rules_data] == [f"MCP00{i}" for i in range(1, 10)]
 
 
 def test_cli_exit_codes_strict_disable_and_output_file(
@@ -109,7 +109,7 @@ def test_cli_exit_codes_strict_disable_and_output_file(
     assert len(sarif["runs"]) == 1
     driver = sarif["runs"][0]["tool"]["driver"]
     assert driver["name"] == "win-mcp-doctor"
-    assert len(driver["rules"]) == 8
+    assert len(driver["rules"]) == 9
     results = sarif["runs"][0]["results"]
     assert len(results) >= 5
     for res in results:

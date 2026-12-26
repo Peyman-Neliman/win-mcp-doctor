@@ -1,0 +1,49 @@
+{
+  "mcpServers": {
+    "fetch-wrong-npx": {
+      "command": "npx.cmd",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-fetch"
+      ]
+    },
+    "git-cmd-wrapper": {
+      "command": "cmd.exe",
+      "args": [
+        "/c",
+        "npx",
+        "-y",
+        "@modelcontextprotocol/server-git@latest",
+        "--repository",
+        "C:\\Workspaces\\demo"
+      ]
+    },
+    "win-with-wsl-mnt-path": {
+      "command": "C:\\Program Files\\nodejs\\node.exe",
+      "args": [
+        "/mnt/c/Workspaces/demo/server.js"
+      ]
+    },
+    "wsl-with-win-drive-path": {
+      "command": "wsl.exe",
+      "args": [
+        "-d",
+        "Ubuntu",
+        "node",
+        "C:\\Workspaces\\demo\\server.js"
+      ]
+    },
+    "wsl-clean-cd": {
+      "command": "wsl.exe",
+      "args": [
+        "-d",
+        "Ubuntu",
+        "--cd",
+        "C:\\Workspaces\\demo",
+        "--",
+        "node",
+        "/mnt/c/Workspaces/demo/server.js"
+      ]
+    }
+  }
+}

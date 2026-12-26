@@ -111,15 +111,26 @@ _NON_SECRET_VALUE_RE = re.compile(
 )
 
 
-_WIN_USER_PATH_RE = re.compile(r"(?i)\b[A-Z]:[\\/]Users[\\/][^\\/\s\"']+")
-_POSIX_HOME_RE = re.compile(r"(?<![\w.])/(?:home|Users)/[^/\s\"']+")
+_WSL_UNC_HOME_RE = re.compile(
+    r"(?i)((?:\\{2,4}|//)wsl(?:\$|\.localhost)(?:\\{1,2}|/)[^\\/\s\"']+(?:\\{1,2}|/))"
+    r"home(?:\\{1,2}|/)[^\\/\s\"'\)\],]+"
+)
+_WSL_MNT_USER_PATH_RE = re.compile(
+    r"(?i)(?<![\w.])((?:/|\\{1,2})mnt(?:/|\\{1,2})[A-Z](?:/|\\{1,2}))"
+    r"Users(?:/|\\{1,2})[^\\/\s\"'\)\],]+"
+)
+_WIN_USER_PATH_RE = re.compile(r"(?i)\b[A-Z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\"'\)\],]+")
+_POSIX_HOME_RE = re.compile(r"(?<![\w.])/(?:home|Users)/[^/\s\"'\)\],]+")
 
 
 def redact_path(path_text: str) -> str:
-    """Replace Windows/POSIX user-home prefixes (which embed the username) with '~'."""
+    """Replace Windows/WSL/POSIX user-home prefixes (which embed the username) with '~'."""
     if not path_text:
         return path_text
-    return _POSIX_HOME_RE.sub("~", _WIN_USER_PATH_RE.sub("~", path_text))
+    out = _WSL_UNC_HOME_RE.sub(r"\1~", path_text)
+    out = _WSL_MNT_USER_PATH_RE.sub(r"\1~", out)
+    out = _WIN_USER_PATH_RE.sub("~", out)
+    return _POSIX_HOME_RE.sub("~", out)
 
 
 def is_secret_key(name: str) -> bool:
@@ -255,7 +266,7 @@ def redact_text(text: str) -> str:
     for pat in _PROVIDER_SECRET_PATTERNS:
         out = pat.sub(REDACTED, out)
 
-    return out
+    return redact_path(out)
 
 
 def redact_args(args: tuple[str, ...]) -> tuple[str, ...]:
