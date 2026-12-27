@@ -111,16 +111,33 @@ _NON_SECRET_VALUE_RE = re.compile(
 )
 
 
+# A user-name segment. Spaces are allowed only when another separator follows
+# ("C:\Users\Jane Doe\x"), so free text like "C:\Users\bob is missing" keeps its tail.
+_USER_SEG = r"(?:[^\\/\s\"'\)\],]+(?: [^\\/\s\"'\)\],]+)*(?=[\\/])|[^\\/\s\"'\)\],]+)"
 _WSL_UNC_HOME_RE = re.compile(
     r"(?i)((?:\\{2,4}|//)wsl(?:\$|\.localhost)(?:\\{1,2}|/)[^\\/\s\"']+(?:\\{1,2}|/))"
-    r"home(?:\\{1,2}|/)[^\\/\s\"'\)\],]+"
+    r"home(?:\\{1,2}|/)" + _USER_SEG
 )
 _WSL_MNT_USER_PATH_RE = re.compile(
     r"(?i)(?<![\w.])((?:/|\\{1,2})mnt(?:/|\\{1,2})[A-Z](?:/|\\{1,2}))"
-    r"Users(?:/|\\{1,2})[^\\/\s\"'\)\],]+"
+    r"Users(?:/|\\{1,2})" + _USER_SEG
 )
-_WIN_USER_PATH_RE = re.compile(r"(?i)\b[A-Z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\\/\s\"'\)\],]+")
-_POSIX_HOME_RE = re.compile(r"(?<![\w.])/(?:home|Users)/[^/\s\"'\)\],]+")
+_UNC_ADMIN_SHARE_RE = re.compile(
+    r"(?i)(?:\\{2,4}|//)[^\\/\s\"']+(?:\\{1,2}|/)[A-Z]\$(?:\\{1,2}|/)Users(?:\\{1,2}|/)" + _USER_SEG
+)
+_WIN_USER_PATH_RE = re.compile(r"(?i)\b[A-Z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)" + _USER_SEG)
+_POSIX_HOME_RE = re.compile(r"(?<![\w.])/(?:home|Users)/" + _USER_SEG)
+
+# C0/C1 controls (ANSI escapes start with ESC) and Unicode bidi controls ("Trojan Source")
+# from config files must never reach a terminal or a JSON/SARIF viewer.
+_UNSAFE_OUTPUT_RE = re.compile(
+    "[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
+)
+
+
+def sanitize_output(text: str) -> str:
+    """Replace terminal control and bidi characters (keeping tab and newline) with '?'."""
+    return _UNSAFE_OUTPUT_RE.sub("?", text)
 
 
 def redact_path(path_text: str) -> str:
@@ -129,6 +146,7 @@ def redact_path(path_text: str) -> str:
         return path_text
     out = _WSL_UNC_HOME_RE.sub(r"\1~", path_text)
     out = _WSL_MNT_USER_PATH_RE.sub(r"\1~", out)
+    out = _UNC_ADMIN_SHARE_RE.sub("~", out)
     out = _WIN_USER_PATH_RE.sub("~", out)
     return _POSIX_HOME_RE.sub("~", out)
 

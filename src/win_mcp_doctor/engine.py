@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -108,8 +109,27 @@ _NPX_VALUE_FLAGS = frozenset(
         "--node-arg",
         "--shell",
         "--cwd",
+        "--loglevel",
     }
 )
+_POSIX_SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
+_SHELL_PREFIXES = frozenset({"exec", "command", "nohup", "time", "env"})
+_PM_GLOBAL_VALUE_FLAGS = frozenset(
+    {
+        "-C",
+        "--dir",
+        "--filter",
+        "-F",
+        "--workspace-dir",
+        "--config",
+        "--cwd",
+        "--prefix",
+        "-w",
+        "--workspace",
+        "--loglevel",
+    }
+)
+_WINDOWS_BINARY_EXTS = (".exe", ".cmd", ".bat", ".ps1", ".com")
 # Official MCP servers that exist only as Python packages (PyPI / uvx), not on npm.
 _NONEXISTENT_NPM_MCP_PACKAGES: dict[str, tuple[str, str]] = {
     "@modelcontextprotocol/server-fetch": (
@@ -284,6 +304,55 @@ def _unwrap_cmd_wrapper(args: Sequence[str]) -> tuple[str, tuple[str, ...]] | No
     return None
 
 
+def _shell_command_segments(args: Sequence[str]) -> list[tuple[str, tuple[str, ...]]]:
+    """Commands inside `bash -c|-lc "<script>"`, split at && || ; | and stripped of exec/env."""
+    script: str | None = None
+    for idx, raw_tok in enumerate(args):
+        tok = raw_tok.strip()
+        if tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]:
+            script = args[idx + 1] if idx + 1 < len(args) else None
+            break
+    if not script:
+        return []
+    try:
+        lexer = shlex.shlex(script, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        tokens = script.split()
+    segments: list[tuple[str, tuple[str, ...]]] = []
+    current: list[str] = []
+    for tok in [*tokens, ";"]:
+        if tok and set(tok) <= set("&|;"):
+            words = list(current)
+            while words and (
+                words[0] in _SHELL_PREFIXES
+                or ("=" in words[0] and not words[0].startswith(("-", "=")))
+            ):
+                words.pop(0)
+            if words:
+                segments.append((words[0], tuple(words[1:])))
+            current = []
+        else:
+            current.append(tok)
+    return segments
+
+
+def _first_subcommand_index(args: Sequence[str]) -> int | None:
+    """Index of the first non-flag argument, skipping package-manager global flags."""
+    idx = 0
+    while idx < len(args):
+        tok = args[idx].strip()
+        if tok in _PM_GLOBAL_VALUE_FLAGS:
+            idx += 2
+            continue
+        if not tok or tok.startswith("-"):
+            idx += 1
+            continue
+        return idx
+    return None
+
+
 def _normalize_npm_package_name(raw_spec: str) -> str:
     """Strip any trailing @version tag from an npm package spec while preserving @scope/name."""
     spec = raw_spec.strip().strip("'\"")
@@ -350,8 +419,14 @@ def _resolve_npm_runner(command: str, args: Sequence[str]) -> tuple[str, tuple[s
     cur_cmd = command.strip()
     cur_args = tuple(args)
 
-    for _ in range(2):
+    for _ in range(3):
         stem = _command_stem(cur_cmd)
+        if stem in _POSIX_SHELLS:
+            for seg_cmd, seg_args in _shell_command_segments(cur_args):
+                resolved = _resolve_npm_runner(seg_cmd, seg_args)
+                if resolved is not None:
+                    return resolved
+            return None
         if stem == "cmd":
             unwrapped = _unwrap_cmd_wrapper(cur_args)
             if unwrapped is None:
@@ -370,12 +445,12 @@ def _resolve_npm_runner(command: str, args: Sequence[str]) -> tuple[str, tuple[s
     stem = _command_stem(cur_cmd)
     if stem in _NPX_RUNNERS:
         return Path(cur_cmd.strip().strip("'\"").replace("\\", "/")).name or stem, cur_args
-    if stem == "pnpm" and cur_args and cur_args[0].strip().lower() == "dlx":
-        return "pnpm dlx", cur_args[1:]
-    if stem == "bun" and cur_args and cur_args[0].strip().lower() == "x":
-        return "bun x", cur_args[1:]
-    if stem == "npm" and cur_args and cur_args[0].strip().lower() == "exec":
-        return "npm exec", cur_args[1:]
+    if stem in {"pnpm", "bun", "npm"}:
+        sub_idx = _first_subcommand_index(cur_args)
+        if sub_idx is not None:
+            subcommand = cur_args[sub_idx].strip().lower()
+            if (stem, subcommand) in {("pnpm", "dlx"), ("bun", "x"), ("npm", "exec")}:
+                return f"{stem} {subcommand}", cur_args[sub_idx + 1 :]
     return None
 
 
@@ -460,7 +535,10 @@ def _resolve_executable_readonly(command: str, options: AuditOptions) -> tuple[b
         if "" not in exts:
             exts.append("")
 
-    for directory in dirs:
+    for raw_directory in dirs:
+        directory = raw_directory.strip().strip('"')
+        if not directory or _is_unc_network_path(directory):
+            continue
         base = Path(directory)
         if not base.is_dir():
             continue
@@ -1345,6 +1423,8 @@ def _check_mcp009(cfg: ParsedConfig, options: AuditOptions, findings: list[Findi
             target_idx, _ = _wsl_parse_args(wsl_args)
             if target_idx is not None:
                 inner_cmd = wsl_args[target_idx].strip()
+                if inner_cmd.strip("'\"").lower().endswith(_WINDOWS_BINARY_EXTS):
+                    continue
                 arg_offset = 0 if cmd_stem == "wsl" else (len(srv.args) - len(wsl_args))
                 for rel_idx, raw_arg in enumerate(wsl_args[target_idx:], start=target_idx):
                     win_path = _extract_win_drive_path(raw_arg)
