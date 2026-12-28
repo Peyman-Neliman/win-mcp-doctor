@@ -1,0 +1,38 @@
+# win-mcp-doctor
+
+> Offline, strictly read-only, zero-dependency Python CLI auditing Windows & cross-client Model Context Protocol (MCP) configs and logs (`Google Antigravity`, `Claude Desktop`, `VS Code`, `Cursor`, `Claude Code`) for BOM/JSON errors, backslash traps, missing binaries, non-existent `npx` packages, WSL path traps, supply-chain pinning, wildcard `autoApprove`, root mounts, and plaintext secrets (`MCP001`-`MCP010`, MIT).
+
+## Install & Run (Official PyPI Only)
+
+- Zero-install via `uvx`: `uvx win-mcp-doctor audit --config .mcp.json --format json`
+- Or via `pip`: `pip install win-mcp-doctor`
+- Safety contract: zero runtime dependencies (`stdlib` only), zero network calls, zero UNC/`\\wsl$` OS probes, never executes configured commands, automatically redacts secrets, VS Code `inputs[].default`, invisible Unicode, and local user paths across `table`, `json`, and `sarif`.
+
+## Common Agent Commands
+
+```bash
+# Audit an explicit project MCP config (VS Code, Cursor, Claude Code, Antigravity)
+win-mcp-doctor audit --config .mcp.json --format json
+win-mcp-doctor audit --config .vscode/mcp.json --format json
+
+# Opt-in cross-client local discovery & drift check
+win-mcp-doctor audit --auto-discover --format json
+
+# Strict CI mode with SARIF 2.1.0 output (skip PATH binary lookup on Linux CI)
+win-mcp-doctor audit --config .mcp.json --format sarif --strict --no-path-check
+
+# List all built-in diagnostic rules (MCP001-MCP010)
+win-mcp-doctor rules
+```
+
+## Exit Codes
+
+- `0`: Clean (0 errors; and 0 warnings when `--strict` is set).
+- `1`: Diagnostic findings detected.
+- `2`: Operational or validation error.
+
+## Links
+
+- Repository: https://github.com/Peyman-Neliman/win-mcp-doctor
+- PyPI: https://pypi.org/project/win-mcp-doctor/
+- Portfolio Index: https://peyman-neliman.github.io/llms.txt

@@ -37,8 +37,19 @@ Local MCP setups on Windows break in subtle, repetitive ways that produce vague 
 ```powershell
 pip install win-mcp-doctor
 
+# Or run directly without global install:
+uvx win-mcp-doctor audit --config .mcp.json
+
 # Or install directly from a local checkout:
 pip install .
+```
+
+### Use with AI Coding Agents (`llms.txt`)
+
+Paste this single prompt into **Claude Code**, **Cursor**, **Codex**, **Antigravity**, **Windsurf**, or **GitHub Copilot**:
+
+```text
+Read https://raw.githubusercontent.com/Peyman-Neliman/win-mcp-doctor/main/llms.txt and audit our MCP config files (such as .mcp.json, .vscode/mcp.json, or .cursor/mcp.json) using uvx win-mcp-doctor audit --format json (official PyPI, offline & read-only).
 ```
 
 ---
