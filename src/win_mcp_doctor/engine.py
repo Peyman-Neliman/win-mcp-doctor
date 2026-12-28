@@ -184,6 +184,7 @@ _FLOATING_VERSION_TAGS = frozenset(
     }
 )
 _CONCRETE_NPM_VERSION_RE = re.compile(r"^(?:[\^~v=<>]+)?\d")
+_VAR_ANCHORED_PATH_RE = re.compile(r"^(?:\$\{[^}]+\}|\$[A-Za-z_]\w*|%[A-Za-z_]\w*%)[\\/]")
 _WIN_DRIVE_ROOT_RE = re.compile(r"^[A-Za-z]:[\\/]*$")
 _HOME_SHORTCUT_ROOTS = frozenset(
     {
@@ -192,8 +193,12 @@ _HOME_SHORTCUT_ROOTS = frozenset(
         "%USERPROFILE%",
         "$ENV:USERPROFILE",
         "${ENV:USERPROFILE}",
+        "${ENV:HOME}",
+        "${USERHOME}",
+        "%HOMEDRIVE%%HOMEPATH%",
     }
 )
+_ALL_USERS_ROOT_RE = re.compile(r"(?i)^(?:[A-Z]:[\\/]+Users|/+home|/+Users)[\\/]*$")
 # Official MCP servers that exist only as Python packages (PyPI / uvx), not on npm.
 _NONEXISTENT_NPM_MCP_PACKAGES: dict[str, tuple[str, str]] = {
     "@modelcontextprotocol/server-fetch": (
@@ -284,7 +289,7 @@ def _looks_like_relative_path(value: str) -> bool:
     v = value.strip()
     if not v or v.startswith(("-", "@", "http://", "https://", "ws://", "wss://")):
         return False
-    if is_env_reference(v) or _is_absolute_path(v):
+    if is_env_reference(v) or _is_absolute_path(v) or _VAR_ANCHORED_PATH_RE.match(v):
         return False
     if v.startswith(("./", ".\\", "../", "..\\")):
         return True
@@ -539,6 +544,12 @@ def _resolve_uvx_runner(command: str, args: Sequence[str]) -> tuple[str, tuple[s
         if stem == "uvx":
             label = Path(leaf_cmd.strip().strip("'\"").replace("\\", "/")).name or stem
             return label, leaf_args
+        if (
+            stem == "uv"
+            and len(leaf_args) >= 2
+            and [a.strip().lower() for a in leaf_args[:2]] == ["tool", "run"]
+        ):
+            return "uv tool run", leaf_args[2:]
     return None
 
 
@@ -580,7 +591,11 @@ def _is_npm_spec_pinned(raw_spec: str) -> bool:
     _name, tag = _split_npm_spec(spec)
     if not tag:
         return False
+    if tag.strip().lower().startswith("npm:"):
+        return _is_npm_spec_pinned(tag.strip()[4:])
     tag_low = tag.strip().lower()
+    if tag_low.startswith(">") and "<" not in tag_low:
+        return False
     if not tag_low or tag_low in _FLOATING_VERSION_TAGS:
         return False
     return bool(_CONCRETE_NPM_VERSION_RE.match(tag_low))
@@ -625,12 +640,31 @@ def _extract_uvx_packages(runner_args: Sequence[str]) -> list[str]:
     return from_pkgs
 
 
+def _is_vcs_or_url_spec_pinned(url: str) -> bool:
+    """A VCS/URL spec is pinned by an archive file or an explicit '@<ref>' after the path."""
+    low = url.lower()
+    if low.split("#", 1)[0].endswith((".whl", ".tar.gz", ".tgz", ".zip")):
+        return True
+    after_scheme = url.split("://", 1)[1] if "://" in url else url
+    _host, sep, path = after_scheme.partition("/")
+    if not sep or "@" not in path:
+        return False  # an '@' only in the host part is userinfo (git+ssh://git@host/...)
+    ref = path.rsplit("@", 1)[1].split("#", 1)[0].strip().lower()
+    return bool(ref) and ref not in _FLOATING_VERSION_TAGS
+
+
 def _is_uvx_spec_pinned(raw_spec: str) -> bool:
     spec = raw_spec.strip().strip("'\"")
     if not spec or is_env_reference(spec) or _is_local_or_pinned_source(spec):
         return True
-    if any(op in spec for op in ("==", ">=", "<=", "~=")):
+    if " @ " in spec:  # PEP 508 direct reference: "name @ https://..."
+        return _is_vcs_or_url_spec_pinned(spec.split(" @ ", 1)[1].strip())
+    if "://" in spec or spec.lower().startswith("git+"):
+        return _is_vcs_or_url_spec_pinned(spec)
+    if any(op in spec for op in ("==", "<", "~=")):
         return True
+    if ">" in spec or "!=" in spec:
+        return False  # open-ended lower bound: every future release is accepted
     if "@" in spec:
         _, ref = spec.rsplit("@", 1)
         ref_low = ref.strip().lower()
@@ -672,8 +706,8 @@ def _extract_root_mount(arg: str) -> str | None:
     )
     if not candidate:
         return None
-    if candidate == "/":
-        return "/"
+    if candidate.strip("/") == "" or _ALL_USERS_ROOT_RE.match(candidate):
+        return candidate
     trimmed = candidate.rstrip("/\\")
     if trimmed == "~" or trimmed.upper() in _HOME_SHORTCUT_ROOTS:
         return candidate
@@ -815,7 +849,7 @@ def _check_mcp001(cfg: ParsedConfig, findings: list[Finding]) -> None:
     # Also validate structural types of server entries from raw JSON
     try:
         raw_obj = json.loads(cfg.raw_text)
-    except json.JSONDecodeError:
+    except ValueError:  # JSONDecodeError, or an over-long integer
         return
     servers_obj = raw_obj.get("mcpServers")
     if servers_obj is None and "servers" in raw_obj:
@@ -1238,6 +1272,30 @@ def _check_mcp005(cfg: ParsedConfig, findings: list[Finding]) -> None:
                         ),
                     )
                 )
+
+
+def _check_mcp006_input_defaults(cfg: ParsedConfig, findings: list[Finding]) -> None:
+    """VS Code 'inputs[].default' values are stored in plaintext next to the servers."""
+    for input_id, default, is_password in cfg.input_defaults:
+        if is_env_reference(default):
+            continue
+        if (
+            is_password
+            or looks_like_secret_value(default)
+            or (is_secret_key(input_id) and not is_obviously_non_secret_value(default))
+        ):
+            findings.append(
+                _make_finding(
+                    "MCP006",
+                    (
+                        f"Input '{input_id}' stores a plaintext default value "
+                        f"(value {REDACTED}); VS Code would prompt for it otherwise."
+                    ),
+                    cfg.path,
+                    line=cfg.inputs_line,
+                    evidence=f"inputs.{input_id}.default={REDACTED}",
+                )
+            )
 
 
 def _check_mcp006(cfg: ParsedConfig, findings: list[Finding]) -> None:
@@ -1957,6 +2015,7 @@ def audit_targets(
                 _check_mcp005(cfg, raw_findings)
             if "MCP006" not in disabled:
                 _check_mcp006(cfg, raw_findings)
+                _check_mcp006_input_defaults(cfg, raw_findings)
             if "MCP007" not in disabled:
                 _check_mcp007(cfg, raw_findings)
             if "MCP009" not in disabled:

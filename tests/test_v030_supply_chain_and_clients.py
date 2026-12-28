@@ -164,7 +164,6 @@ def test_mcp010_allows_pinned_and_local_uvx_specs(tmp_path: Path) -> None:
             "mcpServers": {
                 "eq": {"command": "uvx.exe", "args": ["mcp-server-fetch==0.6.2"]},
                 "at-ver": {"command": "uvx.exe", "args": ["mcp-server-fetch@0.6.2"]},
-                "gte": {"command": "uvx.exe", "args": ["mcp-server-fetch>=0.6.0"]},
                 "lte": {"command": "uvx.exe", "args": ["mcp-server-fetch<=1.0.0"]},
                 "compat": {"command": "uvx.exe", "args": ["mcp-server-fetch~=0.6.2"]},
                 "from-pinned-with-bin": {

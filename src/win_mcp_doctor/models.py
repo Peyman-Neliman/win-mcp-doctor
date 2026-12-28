@@ -111,6 +111,9 @@ class ParsedConfig:
     parse_error_line: int = 1
     servers: tuple[ServerSpec, ...] = ()
     raw_text: str = field(default="", repr=False)
+    # VS Code "inputs": (id, string default, password flag) for inputs that carry a default.
+    input_defaults: tuple[tuple[str, str, bool], ...] = ()
+    inputs_line: int = 1
 
 
 @dataclass(frozen=True)

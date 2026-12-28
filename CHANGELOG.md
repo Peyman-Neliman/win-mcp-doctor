@@ -21,6 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Backward-compatible `ServerSpec.auto_approve` and `ServerSpec.always_allow` fields.
 - Synthetic VS Code supply-chain example `examples/supply_chain_and_vscode.json` and comprehensive regression test suite `tests/test_v030_supply_chain_and_clients.py`.
 
+### Fixed (pre-release audit)
+- `MCP010` reports open-ended ranges as floating (npm `@>=1.0.0`, Python `>=0.6.0` or `!=1.0` without an upper bound); `git+ssh://git@host/repo` without an `@ref` is no longer mistaken for a pin; `npm:` aliases and `uv tool run` are understood.
+- `MCP010` root-mount check also covers `${userHome}`, `${env:HOME}`, `%HOMEDRIVE%%HOMEPATH%`, the all-users folders (`C:\Users`, `/home`, `/Users`) and `//`.
+- `MCP006` accepts Claude Code `${VAR:-default}` placeholders (unless the default is itself a secret) and reports plaintext VS Code `inputs[].default` values.
+- `MCP003` no longer reports variable-anchored paths such as `${workspaceFolder}/server.js` as relative.
+- A JSON number longer than 4,300 digits is reported as an `MCP001` parse error instead of crashing.
+- Invisible Unicode Tag, zero-width and filler characters are removed from all output and ignored by redaction.
+
 ## [0.2.0] - 2026-12-27
 
 ### Added

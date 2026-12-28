@@ -51,6 +51,8 @@ _ENV_REF_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^\$env:[A-Za-z_][A-Za-z0-9_]*$", re.IGNORECASE),
 )
 
+_ENV_DEFAULT_REF_RE = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*:-([^{}]*)\}$")
+
 _PROVIDER_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,})\b"),
     re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
@@ -137,16 +139,30 @@ _UNSAFE_OUTPUT_RE = re.compile(
 )
 
 
+# Invisible "smuggling" characters (Unicode Tags, variation selectors supplement,
+# zero-width and filler characters) are dropped: an AI agent reading the report would
+# still see a hidden instruction smuggled into a server name.
+_INVISIBLE_OUTPUT_RE = re.compile(
+    "[\u00ad\u180e\u200b-\u200d\u2060-\u2064\u3164\ufeff\uffa0"
+    "\U000e0000-\U000e007f\U000e0100-\U000e01ef]"
+)
+
+
+def strip_invisible_chars(text: str) -> str:
+    """Remove invisible smuggling and zero-width characters."""
+    return _INVISIBLE_OUTPUT_RE.sub("", text) if text else text
+
+
 def sanitize_output(text: str) -> str:
-    """Replace terminal control and bidi characters (keeping tab and newline) with '?'."""
-    return _UNSAFE_OUTPUT_RE.sub("?", text)
+    """Drop invisible characters; replace terminal and bidi controls (not tab/newline) with '?'."""
+    return _UNSAFE_OUTPUT_RE.sub("?", strip_invisible_chars(text))
 
 
 def redact_path(path_text: str) -> str:
     """Replace Windows/WSL/POSIX user-home prefixes (which embed the username) with '~'."""
     if not path_text:
         return path_text
-    out = _WSL_UNC_HOME_RE.sub(r"\1~", path_text)
+    out = _WSL_UNC_HOME_RE.sub(r"\1~", strip_invisible_chars(path_text))
     out = _WSL_MNT_USER_PATH_RE.sub(r"\1~", out)
     out = _UNC_ADMIN_SHARE_RE.sub("~", out)
     out = _WIN_USER_PATH_RE.sub("~", out)
@@ -168,18 +184,28 @@ def is_obviously_non_secret_value(value: str) -> bool:
     return bool(_NON_SECRET_VALUE_RE.match(value.strip()))
 
 
+def _is_default_placeholder(value: str) -> bool:
+    """Claude Code '${VAR:-default}': a reference unless the default is itself a secret."""
+    match = _ENV_DEFAULT_REF_RE.match(value)
+    return match is not None and not looks_like_secret_value(match.group(1))
+
+
 def is_env_reference(value: str) -> bool:
     """Return True if value uses env/secret-store indirection instead of plaintext."""
     stripped = value.strip()
     if not stripped or stripped == REDACTED:
         return True
-    if any(pat.match(stripped) for pat in _ENV_REF_PATTERNS):
+    if any(pat.match(stripped) for pat in _ENV_REF_PATTERNS) or _is_default_placeholder(stripped):
         return True
     # Also allow "Bearer ${ENV_VAR}" or "Token $VAR"
     parts = stripped.split(None, 1)
     if len(parts) == 2 and parts[0].lower() in {"bearer", "basic", "token"}:
         token_part = parts[1].strip()
-        return token_part == REDACTED or any(pat.match(token_part) for pat in _ENV_REF_PATTERNS)
+        return (
+            token_part == REDACTED
+            or any(pat.match(token_part) for pat in _ENV_REF_PATTERNS)
+            or _is_default_placeholder(token_part)
+        )
     return False
 
 
@@ -235,7 +261,8 @@ def redact_text(text: str) -> str:
     if not text:
         return text
 
-    out = _PRIVATE_KEY_BLOCK_RE.sub(REDACTED, text)
+    # Invisible characters inside a value would dodge the patterns below.
+    out = _PRIVATE_KEY_BLOCK_RE.sub(REDACTED, strip_invisible_chars(text))
     out = _URI_CRED_RE.sub(rf"\1\2:{REDACTED}@", out)
 
     def _replace_auth(match: re.Match[str]) -> str:

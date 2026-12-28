@@ -150,6 +150,16 @@ def parse_config_file(path: Path, *, display_path: str | None = None) -> ParsedC
             parse_error_line=max(1, exc.lineno),
             raw_text=raw_text,
         )
+    except ValueError:
+        # e.g. an integer longer than sys.get_int_max_str_digits() (4,300 digits)
+        return ParsedConfig(
+            path=shown_path,
+            client_kind=client_kind,
+            has_bom=has_bom,
+            parse_error="JSON value out of range (number too long to convert).",
+            parse_error_line=1,
+            raw_text=raw_text,
+        )
 
     if not isinstance(data, dict):
         return ParsedConfig(
@@ -250,12 +260,31 @@ def parse_config_file(path: Path, *, display_path: str | None = None) -> ParsedC
             )
         )
 
+    input_defaults: list[tuple[str, str, bool]] = []
+    raw_inputs = data.get("inputs")
+    if isinstance(raw_inputs, list):
+        for item in raw_inputs:
+            if not isinstance(item, dict):
+                continue
+            default = item.get("default")
+            input_id = item.get("id")
+            if isinstance(default, str) and default.strip():
+                input_defaults.append(
+                    (
+                        input_id if isinstance(input_id, str) else "?",
+                        default,
+                        item.get("password") is True,
+                    )
+                )
+    inputs_at = raw_text.find('"inputs"')
     return ParsedConfig(
         path=shown_path,
         client_kind=client_kind,
         has_bom=has_bom,
         servers=tuple(parsed_servers),
         raw_text=raw_text,
+        input_defaults=tuple(input_defaults),
+        inputs_line=raw_text.count("\n", 0, inputs_at) + 1 if inputs_at >= 0 else 1,
     )
 
 
