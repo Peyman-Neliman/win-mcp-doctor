@@ -88,6 +88,8 @@ class ServerSpec:
     raw_env: Mapping[str, str] = field(default_factory=dict, repr=False)
     raw_headers: Mapping[str, str] = field(default_factory=dict, repr=False)
     extra_keys: tuple[str, ...] = ()
+    auto_approve: tuple[str, ...] | bool = ()
+    always_allow: tuple[str, ...] | bool = ()
 
     @property
     def env_keys(self) -> tuple[str, ...]:

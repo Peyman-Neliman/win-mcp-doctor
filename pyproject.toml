@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "win-mcp-doctor"
-version = "0.2.0"
-description = "Read-only Windows diagnostics & SARIF linter for Model Context Protocol (MCP) configs and logs (Google Antigravity & Claude Desktop)."
+version = "0.3.0"
+description = "Read-only Windows diagnostics & SARIF linter for Model Context Protocol (MCP) configs and logs (Google Antigravity, Claude Desktop, VS Code, Cursor & Claude Code)."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -24,6 +24,10 @@ keywords = [
   "developer-tools",
   "antigravity",
   "claude-desktop",
+  "vscode",
+  "cursor",
+  "claude-code",
+  "supply-chain",
 ]
 classifiers = [
   "Development Status :: 4 - Beta",

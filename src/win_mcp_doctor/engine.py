@@ -1,4 +1,4 @@
-"""Deterministic rule evaluation engine for win-mcp-doctor (MCP001-MCP009)."""
+"""Deterministic rule evaluation engine for win-mcp-doctor (MCP001-MCP010)."""
 
 from __future__ import annotations
 
@@ -130,6 +130,70 @@ _PM_GLOBAL_VALUE_FLAGS = frozenset(
     }
 )
 _WINDOWS_BINARY_EXTS = (".exe", ".cmd", ".bat", ".ps1", ".com")
+_UVX_VALUE_FLAGS = frozenset(
+    {
+        "-p",
+        "--python",
+        "-w",
+        "--with",
+        "--with-editable",
+        "--with-requirements",
+        "-i",
+        "--index",
+        "--index-url",
+        "--default-index",
+        "--extra-index-url",
+        "-f",
+        "--find-links",
+        "-c",
+        "--constraints",
+        "--overrides",
+        "--build-constraint",
+        "--cache-dir",
+        "--config-file",
+        "--directory",
+        "--project",
+        "--python-preference",
+        "--resolution",
+        "--prerelease",
+        "--exclude-newer",
+        "--keyring-provider",
+        "--link-mode",
+        "--index-strategy",
+        "--allow-insecure-host",
+        "-C",
+        "--config-setting",
+    }
+)
+_FLOATING_VERSION_TAGS = frozenset(
+    {
+        "latest",
+        "next",
+        "canary",
+        "beta",
+        "alpha",
+        "nightly",
+        "dev",
+        "edge",
+        "rc",
+        "main",
+        "master",
+        "head",
+        "*",
+        "x",
+    }
+)
+_CONCRETE_NPM_VERSION_RE = re.compile(r"^(?:[\^~v=<>]+)?\d")
+_WIN_DRIVE_ROOT_RE = re.compile(r"^[A-Za-z]:[\\/]*$")
+_HOME_SHORTCUT_ROOTS = frozenset(
+    {
+        "$HOME",
+        "${HOME}",
+        "%USERPROFILE%",
+        "$ENV:USERPROFILE",
+        "${ENV:USERPROFILE}",
+    }
+)
 # Official MCP servers that exist only as Python packages (PyPI / uvx), not on npm.
 _NONEXISTENT_NPM_MCP_PACKAGES: dict[str, tuple[str, str]] = {
     "@modelcontextprotocol/server-fetch": (
@@ -369,9 +433,12 @@ def _normalize_npm_package_name(raw_spec: str) -> str:
     return spec.lower()
 
 
-def _extract_npm_packages(runner_args: Sequence[str]) -> list[tuple[str, str]]:
+def _extract_npm_packages(
+    runner_args: Sequence[str], *, skip_bin_when_package_flag: bool = False
+) -> list[tuple[str, str]]:
     """Extract (raw_spec, normalized_name) package arguments passed to npx/pnpx/bunx."""
     found: list[tuple[str, str]] = []
+    saw_pkg_flag = False
     idx = 0
     while idx < len(runner_args):
         tok = runner_args[idx].strip()
@@ -380,13 +447,14 @@ def _extract_npm_packages(runner_args: Sequence[str]) -> list[tuple[str, str]]:
             continue
         low = tok.lower()
         if tok == "--":
-            if idx + 1 < len(runner_args):
+            if not (skip_bin_when_package_flag and saw_pkg_flag) and idx + 1 < len(runner_args):
                 raw_pkg = runner_args[idx + 1].strip()
                 norm = _normalize_npm_package_name(raw_pkg)
                 if norm:
                     found.append((raw_pkg, norm))
             break
         if low in _NPX_PACKAGE_FLAGS:
+            saw_pkg_flag = True
             if idx + 1 < len(runner_args):
                 raw_pkg = runner_args[idx + 1].strip()
                 norm = _normalize_npm_package_name(raw_pkg)
@@ -395,6 +463,7 @@ def _extract_npm_packages(runner_args: Sequence[str]) -> list[tuple[str, str]]:
             idx += 2
             continue
         if low.startswith(("--package=", "-p=")):
+            saw_pkg_flag = True
             raw_pkg = tok.split("=", 1)[1].strip()
             norm = _normalize_npm_package_name(raw_pkg)
             if norm:
@@ -407,50 +476,209 @@ def _extract_npm_packages(runner_args: Sequence[str]) -> list[tuple[str, str]]:
         if tok.startswith("-"):
             idx += 1
             continue
-        norm = _normalize_npm_package_name(tok)
-        if norm:
-            found.append((tok, norm))
+        if not (skip_bin_when_package_flag and saw_pkg_flag):
+            norm = _normalize_npm_package_name(tok)
+            if norm:
+                found.append((tok, norm))
         break
     return found
 
 
-def _resolve_npm_runner(command: str, args: Sequence[str]) -> tuple[str, tuple[str, ...]] | None:
-    """Resolve an npm runner (npx/pnpx/bunx or pnpm dlx/bun x/npm exec), unwrapping cmd/wsl."""
+def _unwrap_command_targets(
+    command: str, args: Sequence[str], *, _depth: int = 0
+) -> list[tuple[str, tuple[str, ...]]]:
+    """Recursively unwrap cmd /c, wsl.exe, and POSIX shell wrappers into leaf commands."""
     cur_cmd = command.strip()
     cur_args = tuple(args)
-
-    for _ in range(3):
-        stem = _command_stem(cur_cmd)
-        if stem in _POSIX_SHELLS:
-            for seg_cmd, seg_args in _shell_command_segments(cur_args):
-                resolved = _resolve_npm_runner(seg_cmd, seg_args)
-                if resolved is not None:
-                    return resolved
-            return None
-        if stem == "cmd":
-            unwrapped = _unwrap_cmd_wrapper(cur_args)
-            if unwrapped is None:
-                return None
-            cur_cmd, cur_args = unwrapped
-            continue
-        if stem == "wsl":
-            target_idx, _ = _wsl_parse_args(cur_args)
-            if target_idx is None:
-                return None
-            cur_cmd = cur_args[target_idx]
-            cur_args = cur_args[target_idx + 1 :]
-            continue
-        break
+    if not cur_cmd:
+        return []
+    if _depth >= 4:
+        return [(cur_cmd, cur_args)]
 
     stem = _command_stem(cur_cmd)
-    if stem in _NPX_RUNNERS:
-        return Path(cur_cmd.strip().strip("'\"").replace("\\", "/")).name or stem, cur_args
-    if stem in {"pnpm", "bun", "npm"}:
-        sub_idx = _first_subcommand_index(cur_args)
-        if sub_idx is not None:
-            subcommand = cur_args[sub_idx].strip().lower()
-            if (stem, subcommand) in {("pnpm", "dlx"), ("bun", "x"), ("npm", "exec")}:
-                return f"{stem} {subcommand}", cur_args[sub_idx + 1 :]
+    if stem in _POSIX_SHELLS:
+        leaves: list[tuple[str, tuple[str, ...]]] = []
+        for seg_cmd, seg_args in _shell_command_segments(cur_args):
+            leaves.extend(_unwrap_command_targets(seg_cmd, seg_args, _depth=_depth + 1))
+        return leaves
+    if stem == "cmd":
+        unwrapped = _unwrap_cmd_wrapper(cur_args)
+        if unwrapped is None:
+            return []
+        return _unwrap_command_targets(unwrapped[0], unwrapped[1], _depth=_depth + 1)
+    if stem == "wsl":
+        target_idx, _ = _wsl_parse_args(cur_args)
+        if target_idx is None:
+            return []
+        return _unwrap_command_targets(
+            cur_args[target_idx], cur_args[target_idx + 1 :], _depth=_depth + 1
+        )
+    return [(cur_cmd, cur_args)]
+
+
+def _resolve_npm_runner(command: str, args: Sequence[str]) -> tuple[str, tuple[str, ...]] | None:
+    """Resolve an npm runner (npx/pnpx/bunx or pnpm dlx/bun x/npm exec), unwrapping cmd/wsl."""
+    for leaf_cmd, leaf_args in _unwrap_command_targets(command, args):
+        stem = _command_stem(leaf_cmd)
+        if stem in _NPX_RUNNERS:
+            label = Path(leaf_cmd.strip().strip("'\"").replace("\\", "/")).name or stem
+            return label, leaf_args
+        if stem in {"pnpm", "bun", "npm"}:
+            sub_idx = _first_subcommand_index(leaf_args)
+            if sub_idx is not None:
+                subcommand = leaf_args[sub_idx].strip().lower()
+                if (stem, subcommand) in {("pnpm", "dlx"), ("bun", "x"), ("npm", "exec")}:
+                    return f"{stem} {subcommand}", leaf_args[sub_idx + 1 :]
+    return None
+
+
+def _resolve_uvx_runner(command: str, args: Sequence[str]) -> tuple[str, tuple[str, ...]] | None:
+    """Resolve a uvx package runner, unwrapping cmd/wsl and POSIX shell wrappers."""
+    for leaf_cmd, leaf_args in _unwrap_command_targets(command, args):
+        stem = _command_stem(leaf_cmd)
+        if stem == "uvx":
+            label = Path(leaf_cmd.strip().strip("'\"").replace("\\", "/")).name or stem
+            return label, leaf_args
+    return None
+
+
+def _split_npm_spec(raw_spec: str) -> tuple[str, str | None]:
+    spec = raw_spec.strip().strip("'\"")
+    if not spec:
+        return "", None
+    if spec.startswith("@"):
+        slash_idx = spec.find("/")
+        if slash_idx == -1:
+            return spec, None
+        at_idx = spec.find("@", slash_idx + 1)
+        if at_idx == -1:
+            return spec, None
+        return spec[:at_idx], spec[at_idx + 1 :]
+    if "@" in spec:
+        name, tag = spec.split("@", 1)
+        return name, tag
+    return spec, None
+
+
+def _is_local_or_pinned_source(spec: str) -> bool:
+    return bool(
+        spec.startswith(("./", "../", ".\\", "..\\", "/", "~/", "~\\", "file:"))
+        or _WIN_DRIVE_RE.match(spec)
+        or _UNC_PATH_RE.match(spec)
+    )
+
+
+def _is_npm_spec_pinned(raw_spec: str) -> bool:
+    spec = raw_spec.strip().strip("'\"")
+    if not spec or is_env_reference(spec) or _is_local_or_pinned_source(spec):
+        return True
+    if "://" in spec:
+        low = spec.lower()
+        return "#" in spec or low.endswith((".tgz", ".tar.gz", ".zip"))
+    if spec.startswith(("github:", "gitlab:", "bitbucket:")):
+        return "#" in spec
+    _name, tag = _split_npm_spec(spec)
+    if not tag:
+        return False
+    tag_low = tag.strip().lower()
+    if not tag_low or tag_low in _FLOATING_VERSION_TAGS:
+        return False
+    return bool(_CONCRETE_NPM_VERSION_RE.match(tag_low))
+
+
+def _extract_uvx_packages(runner_args: Sequence[str]) -> list[str]:
+    """Extract package specs from uvx args (inspecting --from <pkg> or the main package arg)."""
+    from_pkgs: list[str] = []
+    idx = 0
+    while idx < len(runner_args):
+        tok = runner_args[idx].strip()
+        if not tok:
+            idx += 1
+            continue
+        low = tok.lower()
+        if tok == "--":
+            if not from_pkgs and idx + 1 < len(runner_args):
+                cand = runner_args[idx + 1].strip()
+                if cand:
+                    return [cand]
+            return from_pkgs
+        if low == "--from":
+            if idx + 1 < len(runner_args):
+                cand = runner_args[idx + 1].strip()
+                if cand:
+                    from_pkgs.append(cand)
+            idx += 2
+            continue
+        if low.startswith("--from="):
+            cand = tok.split("=", 1)[1].strip()
+            if cand:
+                from_pkgs.append(cand)
+            idx += 1
+            continue
+        if low in _UVX_VALUE_FLAGS:
+            idx += 2
+            continue
+        if tok.startswith("-"):
+            idx += 1
+            continue
+        return from_pkgs if from_pkgs else [tok]
+    return from_pkgs
+
+
+def _is_uvx_spec_pinned(raw_spec: str) -> bool:
+    spec = raw_spec.strip().strip("'\"")
+    if not spec or is_env_reference(spec) or _is_local_or_pinned_source(spec):
+        return True
+    if any(op in spec for op in ("==", ">=", "<=", "~=")):
+        return True
+    if "@" in spec:
+        _, ref = spec.rsplit("@", 1)
+        ref_low = ref.strip().lower()
+        return bool(ref_low) and ref_low not in _FLOATING_VERSION_TAGS
+    return False
+
+
+def _is_filesystem_server(
+    srv: ServerSpec,
+    leaves: Sequence[tuple[str, tuple[str, ...]]],
+    extracted_pkgs: Sequence[str],
+) -> bool:
+    if "filesystem" in srv.name.lower():
+        return True
+    if srv.command and "filesystem" in srv.command.lower():
+        return True
+    if any("filesystem" in pkg.lower() for pkg in extracted_pkgs):
+        return True
+    for arg in srv.args:
+        if "server-filesystem" in arg.lower():
+            return True
+    for leaf_cmd, leaf_args in leaves:
+        if "filesystem" in leaf_cmd.lower():
+            return True
+        for arg in leaf_args:
+            low = arg.lower()
+            if "server-filesystem" in low or "mcp-filesystem" in low:
+                return True
+    return False
+
+
+def _extract_root_mount(arg: str) -> str | None:
+    """Return overly broad root/home/drive mount path from an argument or --flag=value."""
+    val = arg.strip().strip("'\"")
+    if not val or "://" in val:
+        return None
+    candidate = (
+        val.split("=", 1)[1].strip().strip("'\"") if val.startswith("-") and "=" in val else val
+    )
+    if not candidate:
+        return None
+    if candidate == "/":
+        return "/"
+    trimmed = candidate.rstrip("/\\")
+    if trimmed == "~" or trimmed.upper() in _HOME_SHORTCUT_ROOTS:
+        return candidate
+    if _WIN_DRIVE_ROOT_RE.match(candidate):
+        return candidate
     return None
 
 
@@ -589,7 +817,9 @@ def _check_mcp001(cfg: ParsedConfig, findings: list[Finding]) -> None:
         raw_obj = json.loads(cfg.raw_text)
     except json.JSONDecodeError:
         return
-    servers_obj = raw_obj.get("mcpServers", raw_obj.get("servers"))
+    servers_obj = raw_obj.get("mcpServers")
+    if servers_obj is None and "servers" in raw_obj:
+        servers_obj = raw_obj.get("servers")
     if not isinstance(servers_obj, dict):
         return
 
@@ -1537,6 +1767,155 @@ def _check_mcp009(cfg: ParsedConfig, options: AuditOptions, findings: list[Findi
                 )
 
 
+def _check_mcp010(cfg: ParsedConfig, findings: list[Finding]) -> None:
+    for srv in cfg.servers:
+        if srv.disabled:
+            continue
+
+        # Check B: Wildcard tool auto-approval (applies to stdio and remote servers alike)
+        for field_name, setting in (
+            ("autoApprove", srv.auto_approve),
+            ("alwaysAllow", srv.always_allow),
+        ):
+            if setting is True:
+                findings.append(
+                    _make_finding(
+                        "MCP010",
+                        (
+                            f"Server '{srv.name}' sets '{field_name}': true, bypassing "
+                            "human-in-the-loop approval for all tools."
+                        ),
+                        cfg.path,
+                        line=srv.line,
+                        server_name=srv.name,
+                        severity=Severity.WARNING,
+                        remediation=(
+                            f"Replace '{field_name}': true with an explicit list of safe, "
+                            f"read-only tool names or remove '{field_name}'."
+                        ),
+                        evidence=f"{field_name}=true",
+                    )
+                )
+            elif isinstance(setting, tuple) and any(item == "*" for item in setting):
+                findings.append(
+                    _make_finding(
+                        "MCP010",
+                        (
+                            f"Server '{srv.name}' sets wildcard '*' in '{field_name}', "
+                            "bypassing human-in-the-loop approval for all tools."
+                        ),
+                        cfg.path,
+                        line=srv.line,
+                        server_name=srv.name,
+                        severity=Severity.WARNING,
+                        remediation=(
+                            f"Replace '*' in '{field_name}' with an explicit allowlist of "
+                            "specific read-only tool names."
+                        ),
+                        evidence=f"{field_name}=[*]",
+                    )
+                )
+
+        if not srv.command:
+            continue
+
+        extracted_pkgs: list[str] = []
+
+        # Check A: Unpinned floating package runner (npm runners and uvx)
+        npm_runner = _resolve_npm_runner(srv.command, srv.args)
+        if npm_runner is not None:
+            runner_label, runner_args = npm_runner
+            seen_npm: set[str] = set()
+            for raw_pkg, norm_pkg in _extract_npm_packages(
+                runner_args, skip_bin_when_package_flag=True
+            ):
+                extracted_pkgs.append(norm_pkg)
+                # Critical deduplication: non-existent official npm packages are MCP009 ERRORs
+                if norm_pkg in _NONEXISTENT_NPM_MCP_PACKAGES or raw_pkg in seen_npm:
+                    continue
+                if not _is_npm_spec_pinned(raw_pkg):
+                    seen_npm.add(raw_pkg)
+                    findings.append(
+                        _make_finding(
+                            "MCP010",
+                            (
+                                f"Server '{srv.name}' invokes unpinned npm package "
+                                f"'{raw_pkg}' via '{runner_label}'; floating package "
+                                "versions create supply-chain drift."
+                            ),
+                            cfg.path,
+                            line=srv.line,
+                            server_name=srv.name,
+                            severity=Severity.WARNING,
+                            remediation=(
+                                f"Pin an explicit version for '{norm_pkg}' "
+                                f"(e.g. '{norm_pkg}@1.0.0')."
+                            ),
+                            evidence=f"{runner_label} {raw_pkg}",
+                        )
+                    )
+
+        uvx_runner = _resolve_uvx_runner(srv.command, srv.args)
+        if uvx_runner is not None:
+            runner_label, runner_args = uvx_runner
+            seen_uvx: set[str] = set()
+            for raw_pkg in _extract_uvx_packages(runner_args):
+                extracted_pkgs.append(raw_pkg)
+                if raw_pkg in seen_uvx:
+                    continue
+                if not _is_uvx_spec_pinned(raw_pkg):
+                    seen_uvx.add(raw_pkg)
+                    base_pkg = raw_pkg.split("@", 1)[0].strip().strip("'\"")
+                    findings.append(
+                        _make_finding(
+                            "MCP010",
+                            (
+                                f"Server '{srv.name}' invokes unpinned Python package "
+                                f"'{raw_pkg}' via '{runner_label}'; floating package "
+                                "versions create supply-chain drift."
+                            ),
+                            cfg.path,
+                            line=srv.line,
+                            server_name=srv.name,
+                            severity=Severity.WARNING,
+                            remediation=(
+                                f"Pin an explicit version for '{base_pkg}' "
+                                f"(e.g. '{base_pkg}==0.6.2')."
+                            ),
+                            evidence=f"{runner_label} {raw_pkg}",
+                        )
+                    )
+
+        # Check C: Overly broad filesystem root mount
+        leaves = _unwrap_command_targets(srv.command, srv.args)
+        if _is_filesystem_server(srv, leaves, extracted_pkgs):
+            seen_mounts: set[str] = set()
+            for _leaf_cmd, leaf_args in leaves:
+                for raw_arg in leaf_args:
+                    mount_val = _extract_root_mount(raw_arg)
+                    if mount_val is None or mount_val in seen_mounts:
+                        continue
+                    seen_mounts.add(mount_val)
+                    findings.append(
+                        _make_finding(
+                            "MCP010",
+                            (
+                                f"Server '{srv.name}' mounts overly broad filesystem root "
+                                f"'{mount_val}'; expose only a dedicated project directory."
+                            ),
+                            cfg.path,
+                            line=srv.line,
+                            server_name=srv.name,
+                            severity=Severity.WARNING,
+                            remediation=(
+                                f"Replace broad root mount '{mount_val}' with a specific "
+                                "project directory (e.g. 'C:\\Workspaces\\my-project')."
+                            ),
+                            evidence=f"root_mount={mount_val}",
+                        )
+                    )
+
+
 def audit_targets(
     config_paths: Sequence[Path],
     log_paths: Sequence[Path] = (),
@@ -1582,6 +1961,8 @@ def audit_targets(
                 _check_mcp007(cfg, raw_findings)
             if "MCP009" not in disabled:
                 _check_mcp009(cfg, opts, raw_findings)
+            if "MCP010" not in disabled:
+                _check_mcp010(cfg, raw_findings)
 
     if "MCP008" not in disabled:
         _check_mcp008(parsed_configs, raw_findings)

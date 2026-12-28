@@ -5,6 +5,22 @@ All notable changes to `win-mcp-doctor` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-28
+
+### Added
+- Rule **`MCP010`** (`category=supply-chain`, default severity `WARNING`):
+  - Detects unpinned floating package specs passed to npm runners (`npx`, `pnpx`, `bunx`, `pnpm dlx`, `bun x`, `npm exec`) and Python `uvx` (including `--from <pkg>`), directly or unwrapped through `cmd /c`, `wsl.exe`, and `bash`/`sh -c` wrappers. Deduplicates against `MCP009` so non-existent official npm packages emit only `MCP009` (`ERROR`).
+  - Detects wildcard tool auto-approval (`"autoApprove": ["*"]`, `"alwaysAllow": ["*"]`, `"autoApprove": true`, `"alwaysAllow": true`) that bypasses human-in-the-loop approval for all tools.
+  - Detects overly broad filesystem root mounts (`/`, `~`, `$HOME`, `%USERPROFILE%`, and bare Windows drive roots such as `C:\`, `C:/`, `D:\`, `D:/`) on filesystem MCP servers.
+  - **Impact under `--strict`:** Existing configs with unpinned `npx`/`uvx` packages, wildcard tool auto-approval, or root filesystem mounts now produce `MCP010` `WARNING` findings and exit with code `1` when `--strict` is enabled (opt out with `--disable MCP010` or pin versions/allowlists/directories).
+- Multi-client config recognition in `parser.py`:
+  - **VS Code** (`.vscode/mcp.json`, or top-level `"servers"` with optional `"inputs"` list -> `client_kind="vscode"`), with safe `${input:...}` and `${env:...}` placeholder handling in `redactor.py` / `MCP006` so VS Code input prompts never false-positive as plaintext secrets.
+  - **Cursor** (`.cursor/mcp.json` -> `client_kind="cursor"`).
+  - **Claude Code** (`.mcp.json` -> `client_kind="claude-code"`).
+  - Opt-in `--auto-discover` now also checks local `.vscode/mcp.json`, `~/.cursor/mcp.json`, `.cursor/mcp.json`, and `.mcp.json` alongside Antigravity and Claude Desktop.
+- Backward-compatible `ServerSpec.auto_approve` and `ServerSpec.always_allow` fields.
+- Synthetic VS Code supply-chain example `examples/supply_chain_and_vscode.json` and comprehensive regression test suite `tests/test_v030_supply_chain_and_clients.py`.
+
 ## [0.2.0] - 2026-12-27
 
 ### Added

@@ -4,7 +4,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "@modelcontextprotocol/server-filesystem",
+        "@modelcontextprotocol/server-filesystem@0.6.2",
         "C:\\Workspaces\\different-folder"
       ],
       "env": {
@@ -14,7 +14,7 @@
     },
     "claude-only-tool": {
       "command": "C:\\tools\\uvx.exe",
-      "args": ["mcp-server-fetch"]
+      "args": ["mcp-server-fetch==0.6.2"]
     }
   }
 }

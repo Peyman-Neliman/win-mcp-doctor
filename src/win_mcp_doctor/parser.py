@@ -25,15 +25,22 @@ _NOT_RECOGNIZED_RE = re.compile(
 def detect_client_kind(path: Path) -> str:
     """Infer MCP client flavor from file name and parent directory conventions."""
     norm = str(path).replace("\\", "/").lower()
+    padded = f"/{norm.lstrip('/')}"
     name = path.name.lower()
-    if "claude_desktop" in name or "/claude/" in norm:
+    if "claude_desktop" in name or "/claude/" in padded:
         return "claude-desktop"
-    if "/.agents/" in norm and name == "mcp_config.json":
+    if "/.agents/" in padded and name == "mcp_config.json":
         return "antigravity-workspace"
-    if "/.gemini/" in norm and name == "mcp_config.json":
+    if "/.gemini/" in padded and name == "mcp_config.json":
         return "antigravity-global"
     if "antigravity" in norm:
         return "antigravity"
+    if "/.vscode/" in padded and name == "mcp.json":
+        return "vscode"
+    if "/.cursor/" in padded and name == "mcp.json":
+        return "cursor"
+    if name == ".mcp.json":
+        return "claude-code"
     return "generic"
 
 
@@ -60,6 +67,10 @@ def discover_default_paths(
         home / ".gemini" / "config" / "mcp_config.json",
         work_dir / ".agents" / "mcp_config.json",
         appdata / "Claude" / "claude_desktop_config.json",
+        work_dir / ".vscode" / "mcp.json",
+        home / ".cursor" / "mcp.json",
+        work_dir / ".cursor" / "mcp.json",
+        work_dir / ".mcp.json",
     ]
     configs = [p for p in candidate_configs if p.is_file()]
 
@@ -87,6 +98,17 @@ def _coerce_str_mapping(value: Any) -> dict[str, str]:
         if isinstance(k, str):
             out[k] = "" if v is None else str(v)
     return out
+
+
+def _coerce_approval_setting(value: Any) -> tuple[str, ...] | bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        return (stripped,) if stripped else ()
+    if isinstance(value, list):
+        return tuple(item.strip() for item in value if isinstance(item, str) and item.strip())
+    return ()
 
 
 def parse_config_file(path: Path, *, display_path: str | None = None) -> ParsedConfig:
@@ -140,15 +162,19 @@ def parse_config_file(path: Path, *, display_path: str | None = None) -> ParsedC
         )
 
     servers_obj = data.get("mcpServers")
+    root_key = "mcpServers"
     if servers_obj is None and "servers" in data:
         servers_obj = data.get("servers")
+        root_key = "servers"
+        if client_kind == "generic":
+            client_kind = "vscode"
 
     if servers_obj is None:
         return ParsedConfig(
             path=shown_path,
             client_kind=client_kind,
             has_bom=has_bom,
-            parse_error="Missing top-level 'mcpServers' object.",
+            parse_error="Missing top-level 'mcpServers' (or VS Code 'servers') object.",
             parse_error_line=1,
             raw_text=raw_text,
         )
@@ -158,7 +184,7 @@ def parse_config_file(path: Path, *, display_path: str | None = None) -> ParsedC
             path=shown_path,
             client_kind=client_kind,
             has_bom=has_bom,
-            parse_error="'mcpServers' must be a JSON object mapping server names to configs.",
+            parse_error=f"'{root_key}' must be a JSON object mapping server names to configs.",
             parse_error_line=1,
             raw_text=raw_text,
         )
@@ -197,6 +223,12 @@ def parse_config_file(path: Path, *, display_path: str | None = None) -> ParsedC
         disabled_val = bool(cfg.get("disabled", False))
         env_map = _coerce_str_mapping(cfg.get("env"))
         headers_map = _coerce_str_mapping(cfg.get("headers"))
+        raw_auto_approve = (
+            cfg.get("autoApprove") if "autoApprove" in cfg else cfg.get("auto_approve")
+        )
+        raw_always_allow = (
+            cfg.get("alwaysAllow") if "alwaysAllow" in cfg else cfg.get("always_allow")
+        )
 
         parsed_servers.append(
             ServerSpec(
@@ -213,6 +245,8 @@ def parse_config_file(path: Path, *, display_path: str | None = None) -> ParsedC
                 raw_env=env_map,
                 raw_headers=headers_map,
                 extra_keys=tuple(sorted(str(k) for k in cfg)),
+                auto_approve=_coerce_approval_setting(raw_auto_approve),
+                always_allow=_coerce_approval_setting(raw_always_allow),
             )
         )
 

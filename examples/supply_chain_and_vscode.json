@@ -1,0 +1,42 @@
+{
+  "inputs": [
+    {
+      "id": "api_key",
+      "type": "promptString",
+      "description": "Synthetic API key prompt",
+      "password": true
+    }
+  ],
+  "servers": {
+    "filesystem": {
+      "command": "npx.cmd",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "C:\\"
+      ],
+      "autoApprove": [
+        "*"
+      ]
+    },
+    "fetch-unpinned": {
+      "command": "uvx.exe",
+      "args": [
+        "mcp-server-fetch"
+      ],
+      "env": {
+        "API_KEY": "${input:api_key}"
+      }
+    },
+    "memory-pinned-clean": {
+      "command": "npx.cmd",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-memory@0.6.2"
+      ],
+      "autoApprove": [
+        "read_graph"
+      ]
+    }
+  }
+}

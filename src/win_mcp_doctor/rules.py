@@ -1,4 +1,4 @@
-"""Authoritative registry of diagnostic rules MCP001 through MCP009."""
+"""Authoritative registry of diagnostic rules MCP001 through MCP010."""
 
 from __future__ import annotations
 
@@ -154,6 +154,26 @@ RULES: tuple[RuleSpec, ...] = (
             "Windows paths for Windows binaries or '/mnt/<drive>/...' paths inside WSL."
         ),
         help_uri=f"{HELP_BASE_URI}-mcp009",
+    ),
+    RuleSpec(
+        rule_id="MCP010",
+        title="Unpinned Package Runner, Wildcard Auto-Approval, or Root Mount",
+        default_severity=Severity.WARNING,
+        category="supply-chain",
+        summary=(
+            "Detects supply-chain and over-permissioning hazards: unpinned floating "
+            "package specs passed to npx/pnpx/bunx/pnpm dlx/bun x/npm exec or uvx, "
+            "wildcard tool auto-approval ('autoApprove'/'alwaysAllow' set to '*' or "
+            "true), and overly broad filesystem root mounts ('/', '~', '$HOME', "
+            "'%USERPROFILE%', or bare Windows drive roots such as 'C:\\')."
+        ),
+        remediation=(
+            "Pin explicit package versions (e.g. '@scope/pkg@1.2.3' or "
+            "'mcp-server-fetch==0.6.2'), replace wildcard auto-approval with an "
+            "explicit read-only tool allowlist, and scope filesystem servers to a "
+            "dedicated project directory."
+        ),
+        help_uri=f"{HELP_BASE_URI}-mcp010",
     ),
 )
 

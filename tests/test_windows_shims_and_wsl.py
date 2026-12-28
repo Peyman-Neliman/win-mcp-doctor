@@ -101,7 +101,7 @@ def test_real_filesystem_scoop_bun_and_wsl_exec_variants(tmp_path: Path) -> None
             {
                 "mcpServers": {
                     "bun-exe-ok": {"command": "bun", "args": ["run", "C:\\app\\server.ts"]},
-                    "bunx-ps1-warn": {"command": "bunx", "args": ["@example/mcp"]},
+                    "bunx-ps1-warn": {"command": "bunx", "args": ["@example/mcp@1.0.0"]},
                     "wsl-cd-equals-ok": {
                         "command": "wsl.exe",
                         "args": [
@@ -118,7 +118,7 @@ def test_real_filesystem_scoop_bun_and_wsl_exec_variants(tmp_path: Path) -> None
                     },
                     "wsl-direct-cmd-ok": {
                         "command": "wsl.exe",
-                        "args": ["-d", "Ubuntu", "npx", "-y", "@example/mcp"],
+                        "args": ["-d", "Ubuntu", "npx", "-y", "@example/mcp@1.0.0"],
                     },
                 }
             }

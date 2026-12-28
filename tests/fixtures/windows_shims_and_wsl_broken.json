@@ -2,19 +2,19 @@
   "mcpServers": {
     "nvm-extensionless": {
       "command": "C:\\nvm4w\\nodejs\\npx",
-      "args": ["-y", "@modelcontextprotocol/server-memory"]
+      "args": ["-y", "@modelcontextprotocol/server-memory@0.6.2"]
     },
     "nvm-progfiles-extensionless": {
       "command": "C:\\Program Files\\nodejs\\npx",
-      "args": ["-y", "@modelcontextprotocol/server-memory"]
+      "args": ["-y", "@modelcontextprotocol/server-memory@0.6.2"]
     },
     "bare-pnpm": {
       "command": "pnpm",
-      "args": ["dlx", "@modelcontextprotocol/server-memory"]
+      "args": ["dlx", "@modelcontextprotocol/server-memory@0.6.2"]
     },
     "bare-bunx": {
       "command": "bunx",
-      "args": ["@modelcontextprotocol/server-memory"]
+      "args": ["@modelcontextprotocol/server-memory@0.6.2"]
     },
     "wsl-interactive-hang": {
       "command": "wsl.exe",

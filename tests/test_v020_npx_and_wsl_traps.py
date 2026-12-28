@@ -37,7 +37,7 @@ def test_audit_targets_defaults_tool_version_to_package_version(tmp_path: Path) 
     cfg.write_text('{"mcpServers": {}}', encoding="utf-8")
     report = audit_targets([cfg], options=AuditOptions(check_executables=False))
     assert report.tool_version == __version__
-    assert report.tool_version == "0.2.0"
+    assert report.tool_version == "0.3.0"
 
 
 @pytest.mark.parametrize(("npm_pkg", "expected_uvx"), NONEXISTENT_NPM_CASES)

@@ -44,6 +44,7 @@ _BENIGN_KEY_EXACT: frozenset[str] = frozenset(
 
 _ENV_REF_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*\}$"),
+    re.compile(r"^\$\{(?:input|env):[A-Za-z0-9_.-]+\}$", re.IGNORECASE),
     re.compile(r"^\$[A-Za-z_][A-Za-z0-9_]*$"),
     re.compile(r"^%[A-Za-z_][A-Za-z0-9_]*%$"),
     re.compile(r"^(?:env|wincred|keychain|op):[A-Za-z0-9_./:-]+$", re.IGNORECASE),
@@ -65,7 +66,8 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)"
 )
 _AUTH_SCHEME_RE = re.compile(
-    r"(?i)\b(Bearer|Basic|Token)\s+(\$\{[A-Za-z_][A-Za-z0-9_]*\}|\[REDACTED\]|[^\s\"',;\]}]+)"
+    r"(?i)\b(Bearer|Basic|Token)\s+"
+    r"(\$\{(?:(?:input|env):[A-Za-z0-9_.-]+|[A-Za-z_][A-Za-z0-9_]*)\}|\[REDACTED\]|[^\s\"',;\]}]+)"
 )
 _URI_CRED_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@\"']+):([^/\s@\"']+)@")
 

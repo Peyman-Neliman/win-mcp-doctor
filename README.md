@@ -5,7 +5,7 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen.svg)](https://github.com/Peyman-Neliman/win-mcp-doctor/blob/main/pyproject.toml)
 
-**Read-only Windows diagnostics & SARIF linter for Model Context Protocol (MCP) configs and logs (Google Antigravity & Claude Desktop).**
+**Read-only Windows diagnostics & SARIF linter for Model Context Protocol (MCP) configs and logs (Google Antigravity, Claude Desktop, VS Code, Cursor & Claude Code).**
 
 ![win-mcp-doctor terminal demo](https://raw.githubusercontent.com/Peyman-Neliman/win-mcp-doctor/main/examples/demo.gif)
 
@@ -22,8 +22,9 @@ Local MCP setups on Windows break in subtle, repetitive ways that produce vague 
 - **Deprecated `/sse` endpoints & cleartext remote `http://`** (`MCP005`) instead of Streamable HTTP (`/mcp`) over HTTPS
 - **Plaintext secrets** (`MCP006`) accidentally stored in `env`, `headers`, URLs, or CLI `args`
 - **Malformed Windows quoting & `.ps1` traps** (`MCP007`) where quoted `command` strings or direct `.ps1` paths fail to spawn
-- **Cross-client drift** (`MCP008`) between Google Antigravity (`~/.gemini/config/mcp_config.json`, `.agents/mcp_config.json`) and Claude Desktop (`%APPDATA%\Claude\claude_desktop_config.json`)
+- **Cross-client drift** (`MCP008`) across Google Antigravity (`~/.gemini/config/mcp_config.json`, `.agents/mcp_config.json`), Claude Desktop (`%APPDATA%\Claude\claude_desktop_config.json`), VS Code (`.vscode/mcp.json`), Cursor (`.cursor/mcp.json`), and Claude Code (`.mcp.json`)
 - **Non-existent `npx` MCP packages & WSL path traps** (`MCP009`) where Python-only official servers (`@modelcontextprotocol/server-fetch`, `server-git`, `server-sqlite`, `server-time`, `server-sentry`) are invoked via `npx`, or `/mnt/<drive>/...` and `C:\...` paths cross the Windows/WSL boundary
+- **Supply-chain & least-privilege hazards** (`MCP010`) where unpinned `npx`/`pnpx`/`bunx`/`pnpm dlx`/`uvx` package specs, wildcard `"autoApprove": ["*"]` / `"alwaysAllow": true` settings, or overly broad filesystem root mounts (`/`, `~`, `$HOME`, `%USERPROFILE%`, `C:\`) expose machines to drift or unrestricted tool execution
 
 `win-mcp-doctor` audits configs and `mcp*.log` files **strictly read-only**, **never executes configured commands**, **redacts every detected secret**, and emits `table`, `json`, or **SARIF 2.1.0** for GitHub Code Scanning.
 
@@ -54,7 +55,7 @@ win-mcp-doctor audit `
   --config "$env:APPDATA\Claude\claude_desktop_config.json" `
   --log-dir "$env:APPDATA\Claude\logs"
 
-# Opt-in automatic discovery of local Antigravity & Claude Desktop configs/logs
+# Opt-in automatic discovery of local Antigravity, Claude Desktop, VS Code, Cursor & Claude Code configs/logs
 win-mcp-doctor audit --auto-discover
 
 # Emit SARIF 2.1.0 for GitHub Code Scanning (fail on warnings too with --strict)
@@ -94,6 +95,7 @@ MCP006  ERROR     security         Plaintext Secrets in Config
 MCP007  WARNING   windows-shell    Malformed Windows Quoting or Shell Wrapper
 MCP008  WARNING   drift            Cross-Client Config Drift
 MCP009  ERROR     package-and-wsl  Non-Existent npx MCP Package or WSL Path Trap
+MCP010  WARNING   supply-chain     Unpinned Package Runner, Wildcard Auto-Approval, or Root Mount
 ```
 
 ### 2. Audit a Clean Windows Config (`exit 0`)
@@ -104,7 +106,7 @@ win-mcp-doctor audit --config examples/antigravity_mcp_config.json --no-path-che
 
 <!-- verify-cli: audit --config examples/antigravity_mcp_config.json --no-path-check --base-dir . -->
 ```text
-win-mcp-doctor v0.2.0 | configs=1 | logs=0 | servers=2
+win-mcp-doctor v0.3.0 | configs=1 | logs=0 | servers=2
 PASS: No MCP configuration or log issues detected.
 ```
 
@@ -116,7 +118,7 @@ win-mcp-doctor audit --config examples/antigravity_mcp_config.json --config exam
 
 <!-- verify-cli: audit --config examples/antigravity_mcp_config.json --config examples/claude_desktop_broken.json --no-path-check --base-dir . -->
 ```text
-win-mcp-doctor v0.2.0 | configs=2 | logs=0 | servers=5
+win-mcp-doctor v0.3.0 | configs=2 | logs=0 | servers=5
 --------------------------------------------------------------------------------
 SEVERITY  RULE    LOCATION                                SERVER         MESSAGE
 --------------------------------------------------------------------------------
@@ -128,10 +130,11 @@ WARNING   MCP008  examples/claude_desktop_broken.json:1   docs-remote    Cross-c
 WARNING   MCP003  examples/claude_desktop_broken.json:3   filesystem     Server 'filesystem' passes relative path './relative-folder' in args[2] without an absolute 'cwd'.
 WARNING   MCP004  examples/claude_desktop_broken.json:3   filesystem     Server 'filesystem' invokes bare 'npx'; on Windows it exists only as 'npx.cmd', so shell-less MCP hosts hit 'spawn npx ENOENT'.
 WARNING   MCP008  examples/claude_desktop_broken.json:3   filesystem     Cross-client drift: server 'filesystem' differs between 'examples/antigravity_mcp_config.json' (antigravity) and 'examples/claude_desktop_broken.json' (claude-desktop) in field(s): command, args, env_keys.
+WARNING   MCP010  examples/claude_desktop_broken.json:3   filesystem     Server 'filesystem' invokes unpinned npm package '@modelcontextprotocol/server-filesystem' via 'npx'; floating package versions create supply-chain drift.
 WARNING   MCP005  examples/claude_desktop_broken.json:14  legacy-remote  Server 'legacy-remote' uses deprecated legacy 'sse' transport; prefer Streamable HTTP ('http' / '/mcp').
 WARNING   MCP005  examples/claude_desktop_broken.json:14  legacy-remote  Server 'legacy-remote' uses unencrypted 'http://' for non-loopback host 'mcp.example.com'.
 --------------------------------------------------------------------------------
-FAIL: 2 error(s), 8 warning(s), 0 info(s).
+FAIL: 2 error(s), 9 warning(s), 0 info(s).
 ```
 
 ### 4. Non-Existent `npx` MCP Packages & Windows/WSL Path Traps (`exit 1`)
@@ -142,7 +145,7 @@ win-mcp-doctor audit --config examples/npx_wsl_traps.json --no-path-check --base
 
 <!-- verify-cli: audit --config examples/npx_wsl_traps.json --no-path-check --base-dir . -->
 ```text
-win-mcp-doctor v0.2.0 | configs=1 | logs=0 | servers=5
+win-mcp-doctor v0.3.0 | configs=1 | logs=0 | servers=5
 ----------------------------------------------------------------------------------
 SEVERITY  RULE    LOCATION                        SERVER                   MESSAGE
 ----------------------------------------------------------------------------------
@@ -154,21 +157,42 @@ WARNING   MCP009  examples/npx_wsl_traps.json:27  wsl-with-win-drive-path  Serve
 FAIL: 2 error(s), 2 warning(s), 0 info(s).
 ```
 
+### 5. Supply-Chain Audit & VS Code Config (`MCP010`, `exit 1` under `--strict`)
+
+```powershell
+win-mcp-doctor audit --config examples/supply_chain_and_vscode.json --no-path-check --strict --base-dir .
+```
+
+<!-- verify-cli: audit --config examples/supply_chain_and_vscode.json --no-path-check --strict --base-dir . -->
+```text
+win-mcp-doctor v0.3.0 | configs=1 | logs=0 | servers=3
+-----------------------------------------------------------------------------------
+SEVERITY  RULE    LOCATION                                  SERVER          MESSAGE
+-----------------------------------------------------------------------------------
+WARNING   MCP010  examples/supply_chain_and_vscode.json:11  filesystem      Server 'filesystem' sets wildcard '*' in 'autoApprove', bypassing human-in-the-loop approval for all tools.
+WARNING   MCP010  examples/supply_chain_and_vscode.json:11  filesystem      Server 'filesystem' invokes unpinned npm package '@modelcontextprotocol/server-filesystem' via 'npx.cmd'; floating package versions create supply-chain drift.
+WARNING   MCP010  examples/supply_chain_and_vscode.json:11  filesystem      Server 'filesystem' mounts overly broad filesystem root 'C:\'; expose only a dedicated project directory.
+WARNING   MCP010  examples/supply_chain_and_vscode.json:22  fetch-unpinned  Server 'fetch-unpinned' invokes unpinned Python package 'mcp-server-fetch' via 'uvx.exe'; floating package versions create supply-chain drift.
+-----------------------------------------------------------------------------------
+FAIL (strict): 0 error(s), 4 warning(s), 0 info(s).
+```
+
 ---
 
-## Rules (`MCP001`–`MCP009`)
+## Rules (`MCP001`–`MCP010`)
 
 | Rule | Default Severity | Category | What It Checks |
 | :--- | :---: | :--- | :--- |
-| **`MCP001`** | `error` | `syntax` | UTF-8 BOM prefix, JSON syntax errors, missing/non-object `mcpServers`, invalid `args`/`env`/`headers` types, and JSON parse errors in logs. |
+| **`MCP001`** | `error` | `syntax` | UTF-8 BOM prefix, JSON syntax errors, missing/non-object `mcpServers` (or VS Code `servers`), invalid `args`/`env`/`headers` types, and JSON parse errors in logs. |
 | **`MCP002`** | `error` | `windows-paths` | Raw unescaped Windows backslashes in JSON strings and silent control-character corruption (`\n`, `\t`, `\r`, `\b`, `\f`) inside Windows drive paths. |
 | **`MCP003`** | `warning` | `windows-paths` | Relative executable, script, or `cwd` paths where desktop MCP hosts require absolute paths. |
 | **`MCP004`** | `error` | `runtime` | Read-only executable resolution (`spawn ENOENT`), Windows `.cmd` shim traps (`npx`/`npm`/`pnpm`/`yarn`), and `ENOENT` log correlation. |
 | **`MCP005`** | `warning` | `transport` | Deprecated legacy `/sse` transport (recommends Streamable HTTP `/mcp`), cleartext `http://` to non-loopback hosts, invalid URLs, and dual stdio+remote ambiguity. |
-| **`MCP006`** | `error` | `security` | Hardcoded plaintext secrets in `env`, `headers`, URLs, and CLI `args`. Recommends `${ENV_VAR}`, Windows Credential Manager, or `.mcpb` secret storage. |
+| **`MCP006`** | `error` | `security` | Hardcoded plaintext secrets in `env`, `headers`, URLs, and CLI `args`. Recognizes safe `${ENV_VAR}` and VS Code `${input:...}` / `${env:...}` placeholders. |
 | **`MCP007`** | `warning` / `error` | `windows-shell` | Embedded quotes in `command`, unsplit command+args strings, direct `.ps1` invocation without `powershell.exe`, `cmd.exe` without `/c`, and unbalanced quotes. |
-| **`MCP008`** | `warning` | `drift` | Cross-client config drift across multiple MCP config files (missing servers or diverging `command`, `args`, `url`, `transport`, or `env`/`header` key sets). |
+| **`MCP008`** | `warning` | `drift` | Cross-client config drift across Antigravity, Claude Desktop, VS Code, Cursor, and Claude Code configs (missing servers or diverging `command`, `args`, `url`, `transport`, or `env`/`header` key sets). |
 | **`MCP009`** | `error` / `warning` | `package-and-wsl` | Non-existent official npm packages launched via `npx`/`pnpx`/`bunx` (`@modelcontextprotocol/server-fetch`, `server-git`, `server-sqlite`, `server-time`, `server-sentry` -> Python `uvx`) and cross-boundary Windows/WSL path traps (`/mnt/<drive>/...` in native Windows commands or `C:\...` inside `wsl.exe`). |
+| **`MCP010`** | `warning` | `supply-chain` | Unpinned floating package runners (`npx`/`pnpx`/`bunx`/`pnpm dlx`/`bun x`/`npm exec`/`uvx`), wildcard tool auto-approval (`autoApprove`/`alwaysAllow` set to `*` or `true`), and overly broad filesystem root mounts (`/`, `~`, `$HOME`, `%USERPROFILE%`, `C:\`, `D:/`). Fails with exit code `1` under `--strict`. |
 
 ---
 
@@ -195,7 +219,8 @@ See [`SECURITY.md`](SECURITY.md) for the full threat model and Private Vulnerabi
 
 - **`v0.1.0`:** Core `MCP001`–`MCP008` rules, Windows path/quoting/shim diagnostics, Antigravity + Claude Desktop drift detection, log correlation, secret redaction canaries, `table`/`json`/`sarif` outputs.
 - **`v0.2.0`:** Rule `MCP009` (non-existent official `npx` MCP packages & cross-boundary Windows/WSL path traps) plus hardened WSL and double-escaped home-path redaction across all output formats.
-- **`v0.3.0`:** Optional config file (`.win-mcp-doctor.toml`) for per-repo rule severity overrides and ignore globs, plus VS Code (`.vscode/mcp.json`) and Cursor client parsers.
+- **`v0.3.0`:** Rule `MCP010` (unpinned `npx`/`uvx` supply-chain warnings, wildcard `autoApprove`/`alwaysAllow`, and overly broad filesystem root mounts) plus VS Code (`.vscode/mcp.json`, `"servers"` + `"inputs"` + `${input:...}`), Cursor (`.cursor/mcp.json`), and Claude Code (`.mcp.json`) client support.
+- **`v0.4.0`:** Optional config file (`.win-mcp-doctor.toml`) for per-repo rule severity overrides and ignore globs.
 - **`v0.5.0`:** Optional `--fix-dry-run` unified diff preview generator (strictly read-only preview of safe JSON/backslash/quoting fixes; never auto-writes secrets).
 - **`v1.0.0`:** Stabilized JSON/SARIF output schema, reusable GitHub Action wrapper for PR Code Scanning annotations, and long-term SemVer commitment.
 

@@ -37,7 +37,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="win-mcp-doctor",
         description=(
             "Read-only Windows diagnostics & SARIF linter for Model Context Protocol "
-            "(MCP) configs and logs (Google Antigravity & Claude Desktop)."
+            "(MCP) configs and logs (Google Antigravity, Claude Desktop, VS Code, "
+            "Cursor & Claude Code)."
         ),
     )
     parser.add_argument(
@@ -77,8 +78,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--auto-discover",
         action="store_true",
         help=(
-            "Opt-in read-only discovery of local Google Antigravity and Claude Desktop "
-            "MCP configs and logs on this machine."
+            "Opt-in read-only discovery of local Google Antigravity, Claude Desktop, "
+            "VS Code, Cursor, and Claude Code MCP configs and logs on this machine."
         ),
     )
     audit_p.add_argument(
@@ -128,7 +129,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # rules subcommand
     rules_p = subparsers.add_parser(
-        "rules", help="List all built-in diagnostic rules (MCP001-MCP009)."
+        "rules", help="List all built-in diagnostic rules (MCP001-MCP010)."
     )
     rules_p.add_argument(
         "--format",

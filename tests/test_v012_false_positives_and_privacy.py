@@ -70,8 +70,8 @@ def test_output_to_directory_is_operational_error(tmp_path: Path) -> None:
 def test_bare_npx_is_flagged_without_host_path_check(tmp_path: Path) -> None:
     cfg = tmp_path / "c.json"
     cfg.write_text(
-        '{"mcpServers": {"fs": {"command": "npx", "args": ["-y", "@scope/server"]},'
-        ' "ok": {"command": "cmd", "args": ["/c", "npx", "-y", "@scope/server"]}}}',
+        '{"mcpServers": {"fs": {"command": "npx", "args": ["-y", "@scope/server@1.0.0"]},'
+        ' "ok": {"command": "cmd", "args": ["/c", "npx", "-y", "@scope/server@1.0.0"]}}}',
         encoding="utf-8",
     )
     out = tmp_path / "r.json"
