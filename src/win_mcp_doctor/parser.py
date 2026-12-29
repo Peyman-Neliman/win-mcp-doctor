@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import json
+import ntpath
 import os
+import posixpath
 import re
+import stat
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
+from win_mcp_doctor._paths import is_network_path, is_remote_drive, safe_resolve
 from win_mcp_doctor.models import LogFindingSeed, ParsedConfig, ServerSpec
 from win_mcp_doctor.redactor import redact_text
 
-MAX_CONFIG_BYTES = 10 * 1024 * 1024  # 10 MiB safety cap
+MAX_CONFIG_BYTES = 5 * 1024 * 1024  # 5 MiB safety cap
 MAX_LOG_BYTES = 2 * 1024 * 1024  # 2 MiB tail safety cap
 
 _LOG_SERVER_FILE_RE = re.compile(r"^mcp-server-(.+)\.log$", re.IGNORECASE)
@@ -20,6 +25,9 @@ _SPAWN_ENOENT_RE = re.compile(r"spawn\s+([^\s'\"`]+)\s+ENOENT", re.IGNORECASE)
 _NOT_RECOGNIZED_RE = re.compile(
     r"'([^']+)'\s+is not recognized as an internal or external command", re.IGNORECASE
 )
+# `"<raw key text>" : {` on one line; single-pass O(N) map replacing per-server rescans.
+_KEY_OBJECT_RE = re.compile(r'"((?:[^"\\\n]|\\.)*)"\s*:\s*\{')
+_URL_KEYS: tuple[str, ...] = ("url", "serverUrl", "httpUrl")
 
 
 def detect_client_kind(path: Path) -> str:
@@ -44,15 +52,38 @@ def detect_client_kind(path: Path) -> str:
     return "generic"
 
 
-def discover_default_paths(
+def _is_regular_file_lstat(path: str | Path) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode)
+
+
+def _is_dir_lstat(path: str | Path) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode)
+
+
+def _is_skipped_network_base(base: Path) -> bool:
+    raw = str(base)
+    return is_network_path(raw) or is_remote_drive(raw)
+
+
+def discover_default_paths_with_stats(
     *,
     home_dir: Path | None = None,
     appdata_dir: Path | None = None,
     cwd: Path | None = None,
-) -> tuple[list[Path], list[Path]]:
-    """Discover existing local Windows MCP config and log paths (opt-in only).
+) -> tuple[list[Path], list[Path], int]:
+    """Discover existing local Windows MCP config and log paths (opt-in only, Policy P1).
 
-    This function is NEVER called unless the user explicitly passes `--auto-discover`.
+    Candidates under lexically network roots or mapped network drives are skipped with
+    zero OS calls and counted in ``skipped_network_paths``. Remaining candidates are
+    checked via ``safe_resolve`` rather than ``Path.is_file()``.
     """
     home = home_dir if home_dir is not None else Path.home()
     appdata_env = os.environ.get("APPDATA")
@@ -63,31 +94,142 @@ def discover_default_paths(
     )
     work_dir = cwd if cwd is not None else Path.cwd()
 
-    candidate_configs = [
-        home / ".gemini" / "config" / "mcp_config.json",
-        work_dir / ".agents" / "mcp_config.json",
-        appdata / "Claude" / "claude_desktop_config.json",
-        work_dir / ".vscode" / "mcp.json",
-        home / ".cursor" / "mcp.json",
-        work_dir / ".cursor" / "mcp.json",
-        work_dir / ".mcp.json",
+    skipped_network_paths = 0
+    candidate_entries: list[tuple[Path, Path]] = [
+        (home, home / ".gemini" / "config" / "mcp_config.json"),
+        (work_dir, work_dir / ".agents" / "mcp_config.json"),
+        (appdata, appdata / "Claude" / "claude_desktop_config.json"),
+        (work_dir, work_dir / ".vscode" / "mcp.json"),
+        (home, home / ".cursor" / "mcp.json"),
+        (work_dir, work_dir / ".cursor" / "mcp.json"),
+        (work_dir, work_dir / ".mcp.json"),
     ]
-    configs = [p for p in candidate_configs if p.is_file()]
+
+    configs: list[Path] = []
+    for base, candidate in candidate_entries:
+        if _is_skipped_network_base(base) or _is_skipped_network_base(candidate):
+            skipped_network_paths += 1
+            continue
+        res = safe_resolve(str(candidate))
+        if res.stopped == "network-target":
+            skipped_network_paths += 1
+            continue
+        if not res.stopped and res.path is not None and _is_regular_file_lstat(res.path):
+            configs.append(candidate)
 
     logs: list[Path] = []
     claude_logs = appdata / "Claude" / "logs"
-    if claude_logs.is_dir():
-        logs.extend(sorted(p for p in claude_logs.glob("mcp*.log") if p.is_file()))
+    if _is_skipped_network_base(appdata) or _is_skipped_network_base(claude_logs):
+        skipped_network_paths += 1
+    else:
+        log_dir_res = safe_resolve(str(claude_logs))
+        if log_dir_res.stopped == "network-target":
+            skipped_network_paths += 1
+        elif (
+            not log_dir_res.stopped
+            and log_dir_res.path is not None
+            and _is_dir_lstat(log_dir_res.path)
+        ):
+            try:
+                with os.scandir(log_dir_res.path) as it:
+                    entries = sorted(it, key=lambda e: (e.name.casefold(), e.name))
+            except OSError:
+                entries = []
+            for entry in entries:
+                low = entry.name.lower()
+                if not (low.startswith("mcp") and low.endswith(".log")):
+                    continue
+                ent_path = claude_logs / entry.name
+                ent_res = safe_resolve(str(ent_path))
+                if ent_res.stopped == "network-target":
+                    skipped_network_paths += 1
+                    continue
+                if (
+                    not ent_res.stopped
+                    and ent_res.path is not None
+                    and _is_regular_file_lstat(ent_res.path)
+                ):
+                    logs.append(ent_path)
 
+    return configs, logs, skipped_network_paths
+
+
+def discover_default_paths(
+    *,
+    home_dir: Path | None = None,
+    appdata_dir: Path | None = None,
+    cwd: Path | None = None,
+) -> tuple[list[Path], list[Path]]:
+    """Backward-compatible wrapper returning ``(configs, logs)``."""
+    configs, logs, _ = discover_default_paths_with_stats(
+        home_dir=home_dir,
+        appdata_dir=appdata_dir,
+        cwd=cwd,
+    )
     return configs, logs
 
 
-def _find_server_line(raw_text: str, server_name: str) -> int:
-    pattern = re.compile(rf'"{re.escape(server_name)}"\s*:\s*\{{')
+def server_line_map(raw_text: str) -> dict[str, int]:
+    """Map each raw JSON key opening an object to its first 1-based line number in O(N)."""
+    lines: dict[str, int] = {}
     for idx, line in enumerate(raw_text.splitlines(), start=1):
-        if pattern.search(line):
-            return idx
-    return 1
+        for m in _KEY_OBJECT_RE.finditer(line):
+            lines.setdefault(m.group(1), idx)
+    return lines
+
+
+def _find_server_line(raw_text: str, server_name: str) -> int:
+    return server_line_map(raw_text).get(server_name, 1)
+
+
+def _normalize_transport_kind(
+    transport_val: str | None,
+    url_val: str | None,
+    url_key: str | None,
+) -> str | None:
+    """Normalize client-specific transport/URL fields into canonical transport_kind."""
+    if transport_val:
+        low = transport_val.strip().lower()
+        if low in {"http", "streamable-http", "streamablehttp"}:
+            return "http"
+        if low == "sse":
+            return "sse"
+        if low in {"ws", "websocket"}:
+            return "ws"
+        if low == "stdio":
+            return "stdio"
+        return low
+    if url_key == "httpUrl":
+        return "http"
+    if url_val:
+        try:
+            parsed = urlsplit(url_val.strip())
+        except ValueError:
+            return "http"
+        if parsed.path.rstrip("/").lower().endswith("/sse"):
+            return "sse"
+        return "http"
+    return None
+
+
+def _compute_expected_dir(path: Path) -> str:
+    """Compute the expected parent directory of ``path``, normalizing ancestor links only.
+
+    Resolving ``path.parent.parent`` safely ensures that an ancestor junction/symlink
+    (such as a workspace junction or macOS ``/var -> /private/var``) is never misreported
+    as an immediate-parent or config-file escape.
+    """
+    win = os.name == "nt"
+    mod = ntpath if win else posixpath
+    abs_path = mod.abspath(str(path))
+    parent = mod.dirname(abs_path)
+    grandparent = mod.dirname(parent)
+    parent_name = mod.basename(parent)
+    if grandparent and grandparent != parent and parent_name and not is_network_path(grandparent):
+        gp_res = safe_resolve(grandparent, windows=win)
+        if not gp_res.stopped and gp_res.path is not None:
+            return str(mod.normpath(mod.join(gp_res.path, parent_name)))
+    return str(mod.normpath(parent))
 
 
 def _coerce_str_mapping(value: Any) -> dict[str, str]:
@@ -115,14 +257,70 @@ def parse_config_file(path: Path, *, display_path: str | None = None) -> ParsedC
     """Safely read and parse an MCP JSON configuration file without executing anything."""
     shown_path = display_path if display_path is not None else str(path)
     client_kind = detect_client_kind(path)
+    expected_dir = _compute_expected_dir(path)
 
-    raw_bytes = path.read_bytes()
+    link_hops: tuple[tuple[str, str, str], ...] = ()
+    resolved_str: str | None = None
+    read_target = path
+
+    if not is_network_path(str(path)):
+        res = safe_resolve(str(path))
+        link_hops = tuple((h.link, h.target, h.kind) for h in res.hops)
+        if res.stopped == "network-target":
+            return ParsedConfig(
+                path=shown_path,
+                client_kind=client_kind,
+                link_hops=link_hops,
+                resolved_path=None,
+                expected_dir=expected_dir,
+                skip_reason="network-link",
+            )
+        if res.stopped == "too-many-links":
+            return ParsedConfig(
+                path=shown_path,
+                client_kind=client_kind,
+                parse_error="Too many symbolic links while resolving configuration file.",
+                parse_error_line=1,
+                link_hops=link_hops,
+                expected_dir=expected_dir,
+            )
+        if res.stopped == "missing":
+            raise FileNotFoundError(str(path))
+        if res.stopped or res.path is None:
+            return ParsedConfig(
+                path=shown_path,
+                client_kind=client_kind,
+                parse_error=f"Cannot resolve configuration file path ({res.stopped or 'error'}).",
+                parse_error_line=1,
+                link_hops=link_hops,
+                expected_dir=expected_dir,
+            )
+        resolved_str = res.path
+        read_target = Path(res.path)
+
+    with read_target.open("rb") as fh:
+        raw_bytes = fh.read(MAX_CONFIG_BYTES + 1)
+
     if len(raw_bytes) > MAX_CONFIG_BYTES:
         return ParsedConfig(
             path=shown_path,
             client_kind=client_kind,
             parse_error=f"Configuration file exceeds {MAX_CONFIG_BYTES} byte safety limit.",
             parse_error_line=1,
+            link_hops=link_hops,
+            resolved_path=resolved_str,
+            expected_dir=expected_dir,
+        )
+
+    if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return ParsedConfig(
+            path=shown_path,
+            client_kind=client_kind,
+            parse_error="UTF-16 encoded (PowerShell '>' redirect); re-save as UTF-8",
+            parse_error_line=1,
+            link_hops=link_hops,
+            resolved_path=resolved_str,
+            expected_dir=expected_dir,
         )
 
     has_bom = raw_bytes.startswith(b"\xef\xbb\xbf")
@@ -137,6 +335,9 @@ def parse_config_file(path: Path, *, display_path: str | None = None) -> ParsedC
             parse_error=f"Invalid UTF-8 encoding at byte {exc.start}: {exc.reason}",
             parse_error_line=1,
             raw_text=payload_bytes.decode("utf-8", errors="replace"),
+            link_hops=link_hops,
+            resolved_path=resolved_str,
+            expected_dir=expected_dir,
         )
 
     try:
@@ -149,9 +350,11 @@ def parse_config_file(path: Path, *, display_path: str | None = None) -> ParsedC
             parse_error=redact_text(f"JSON syntax error: {exc.msg} (column {exc.colno})"),
             parse_error_line=max(1, exc.lineno),
             raw_text=raw_text,
+            link_hops=link_hops,
+            resolved_path=resolved_str,
+            expected_dir=expected_dir,
         )
     except ValueError:
-        # e.g. an integer longer than sys.get_int_max_str_digits() (4,300 digits)
         return ParsedConfig(
             path=shown_path,
             client_kind=client_kind,
@@ -159,6 +362,9 @@ def parse_config_file(path: Path, *, display_path: str | None = None) -> ParsedC
             parse_error="JSON value out of range (number too long to convert).",
             parse_error_line=1,
             raw_text=raw_text,
+            link_hops=link_hops,
+            resolved_path=resolved_str,
+            expected_dir=expected_dir,
         )
 
     if not isinstance(data, dict):
@@ -169,6 +375,9 @@ def parse_config_file(path: Path, *, display_path: str | None = None) -> ParsedC
             parse_error="Top-level JSON value must be an object containing 'mcpServers'.",
             parse_error_line=1,
             raw_text=raw_text,
+            link_hops=link_hops,
+            resolved_path=resolved_str,
+            expected_dir=expected_dir,
         )
 
     servers_obj = data.get("mcpServers")
@@ -187,6 +396,9 @@ def parse_config_file(path: Path, *, display_path: str | None = None) -> ParsedC
             parse_error="Missing top-level 'mcpServers' (or VS Code 'servers') object.",
             parse_error_line=1,
             raw_text=raw_text,
+            link_hops=link_hops,
+            resolved_path=resolved_str,
+            expected_dir=expected_dir,
         )
 
     if not isinstance(servers_obj, dict):
@@ -197,13 +409,17 @@ def parse_config_file(path: Path, *, display_path: str | None = None) -> ParsedC
             parse_error=f"'{root_key}' must be a JSON object mapping server names to configs.",
             parse_error_line=1,
             raw_text=raw_text,
+            link_hops=link_hops,
+            resolved_path=resolved_str,
+            expected_dir=expected_dir,
         )
 
+    line_map = server_line_map(raw_text)
     parsed_servers: list[ServerSpec] = []
     for name, cfg in servers_obj.items():
         if not isinstance(name, str) or not isinstance(cfg, dict):
             continue
-        line_no = _find_server_line(raw_text, name)
+        line_no = line_map.get(name, 1)
 
         raw_cmd = cfg.get("command")
         command = raw_cmd if isinstance(raw_cmd, str) else None
@@ -216,12 +432,15 @@ def parse_config_file(path: Path, *, display_path: str | None = None) -> ParsedC
         raw_cwd = cfg.get("cwd")
         cwd_val = raw_cwd if isinstance(raw_cwd, str) else None
 
-        url_val: str | None = None
-        for url_key in ("url", "serverUrl", "httpUrl"):
-            candidate = cfg.get(url_key)
+        present_urls: list[tuple[str, str]] = []
+        for ukey in _URL_KEYS:
+            candidate = cfg.get(ukey)
             if isinstance(candidate, str) and candidate.strip():
-                url_val = candidate
-                break
+                present_urls.append((ukey, candidate))
+        url_key: str | None = present_urls[0][0] if present_urls else None
+        url_val: str | None = present_urls[0][1] if present_urls else None
+        distinct_urls = {val.strip() for _, val in present_urls}
+        conflicting_url_keys = tuple(k for k, _ in present_urls) if len(distinct_urls) > 1 else ()
 
         transport_val: str | None = None
         for tr_key in ("transport", "type"):
@@ -229,6 +448,7 @@ def parse_config_file(path: Path, *, display_path: str | None = None) -> ParsedC
             if isinstance(candidate, str) and candidate.strip():
                 transport_val = candidate
                 break
+        transport_kind = _normalize_transport_kind(transport_val, url_val, url_key)
 
         disabled_val = bool(cfg.get("disabled", False))
         env_map = _coerce_str_mapping(cfg.get("env"))
@@ -250,7 +470,10 @@ def parse_config_file(path: Path, *, display_path: str | None = None) -> ParsedC
                 args=args_tuple,
                 cwd=cwd_val,
                 url=url_val,
+                url_key=url_key,
+                conflicting_url_keys=conflicting_url_keys,
                 transport=transport_val,
+                transport_kind=transport_kind,
                 disabled=disabled_val,
                 raw_env=env_map,
                 raw_headers=headers_map,
@@ -285,6 +508,9 @@ def parse_config_file(path: Path, *, display_path: str | None = None) -> ParsedC
         raw_text=raw_text,
         input_defaults=tuple(input_defaults),
         inputs_line=raw_text.count("\n", 0, inputs_at) + 1 if inputs_at >= 0 else 1,
+        link_hops=link_hops,
+        resolved_path=resolved_str,
+        expected_dir=expected_dir,
     )
 
 
@@ -292,6 +518,7 @@ def parse_log_file(path: Path, *, display_path: str | None = None) -> list[LogFi
     """Read-only parser for Claude Desktop / MCP log files.
 
     Immediately redacts every extracted snippet so secrets from logs cannot leak.
+    Enforces Policy P1, bounded 5 MiB reads, and UTF-16 BOM detection.
     """
     shown_path = display_path if display_path is not None else str(path)
     file_server: str | None = None
@@ -299,7 +526,44 @@ def parse_log_file(path: Path, *, display_path: str | None = None) -> list[LogFi
     if m_file:
         file_server = m_file.group(1)
 
-    raw_bytes = path.read_bytes()
+    read_target = path
+    if not is_network_path(str(path)):
+        res = safe_resolve(str(path))
+        if res.stopped == "network-target":
+            return []
+        if res.stopped == "missing":
+            raise FileNotFoundError(str(path))
+        if res.stopped or res.path is None:
+            return []
+        read_target = Path(res.path)
+
+    with read_target.open("rb") as fh:
+        raw_bytes = fh.read(MAX_CONFIG_BYTES + 1)
+
+    if len(raw_bytes) > MAX_CONFIG_BYTES:
+        return [
+            LogFindingSeed(
+                path=shown_path,
+                line=1,
+                server_name=file_server,
+                kind="size_limit",
+                executable=None,
+                redacted_snippet=f"Log file exceeds {MAX_CONFIG_BYTES} byte safety limit.",
+            )
+        ]
+
+    if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return [
+            LogFindingSeed(
+                path=shown_path,
+                line=1,
+                server_name=file_server,
+                kind="utf16_error",
+                executable=None,
+                redacted_snippet="UTF-16 encoded (PowerShell '>' redirect); re-save as UTF-8",
+            )
+        ]
+
     if len(raw_bytes) > MAX_LOG_BYTES:
         raw_bytes = raw_bytes[-MAX_LOG_BYTES:]
     text = raw_bytes.decode("utf-8", errors="replace")

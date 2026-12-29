@@ -5,11 +5,13 @@ from __future__ import annotations
 import argparse
 import contextlib
 import os
+import stat
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
 from win_mcp_doctor import __version__
+from win_mcp_doctor._paths import is_network_path, safe_resolve
 from win_mcp_doctor.engine import audit_targets
 from win_mcp_doctor.formatters import (
     render_json,
@@ -19,9 +21,11 @@ from win_mcp_doctor.formatters import (
     render_table,
 )
 from win_mcp_doctor.models import AuditOptions, ExitCode
-from win_mcp_doctor.parser import discover_default_paths
+from win_mcp_doctor.parser import discover_default_paths, discover_default_paths_with_stats
 from win_mcp_doctor.redactor import redact_text, sanitize_output
 from win_mcp_doctor.rules import RULES, RULES_BY_ID
+
+_ORIG_DISCOVER_DEFAULT_PATHS = discover_default_paths
 
 
 def _configure_utf8_streams() -> None:
@@ -126,10 +130,18 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="DIR",
         help="Display file paths relative to DIR for reproducible CI/SARIF output.",
     )
+    audit_p.add_argument(
+        "--allow-config-links",
+        action="store_true",
+        help=(
+            "Suppress MCP011 warnings for local config symlinks/junctions escaping their "
+            "expected directory (dotfile managers). Network link targets are always blocked."
+        ),
+    )
 
     # rules subcommand
     rules_p = subparsers.add_parser(
-        "rules", help="List all built-in diagnostic rules (MCP001-MCP010)."
+        "rules", help="List all built-in diagnostic rules (MCP001-MCP011)."
     )
     rules_p.add_argument(
         "--format",
@@ -144,35 +156,98 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _is_regular_file_lstat(path: str) -> bool:
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def _is_dir_lstat(path: str) -> bool:
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
 def _run_audit(args: argparse.Namespace) -> int:
     config_paths: list[Path] = []
     log_paths: list[Path] = []
+    skipped_network_paths = 0
 
     if args.auto_discover:
-        disc_configs, disc_logs = discover_default_paths()
+        if discover_default_paths is _ORIG_DISCOVER_DEFAULT_PATHS:
+            disc_configs, disc_logs, skipped_network_paths = discover_default_paths_with_stats()
+        else:
+            disc_configs, disc_logs = discover_default_paths()
         config_paths.extend(disc_configs)
         log_paths.extend(disc_logs)
 
     for raw_cfg in args.config:
         p = Path(raw_cfg)
-        if not p.is_file():
-            print(f"ERROR: Config file not found: {redact_text(str(p))}", file=sys.stderr)
-            return int(ExitCode.OPERATIONAL_ERROR)
+        if is_network_path(str(p)):
+            if not p.is_file():
+                print(f"ERROR: Config file not found: {redact_text(str(p))}", file=sys.stderr)
+                return int(ExitCode.OPERATIONAL_ERROR)
+        else:
+            res = safe_resolve(str(p))
+            if res.stopped == "network-target":
+                # Keep config target so parse_config_file skips reading it and MCP011
+                # reports config-link:network-target with zero network OS calls.
+                pass
+            elif res.stopped or res.path is None or not _is_regular_file_lstat(res.path):
+                print(f"ERROR: Config file not found: {redact_text(str(p))}", file=sys.stderr)
+                return int(ExitCode.OPERATIONAL_ERROR)
         config_paths.append(p)
 
     for raw_log in args.log:
         p = Path(raw_log)
-        if not p.is_file():
-            print(f"ERROR: Log file not found: {redact_text(str(p))}", file=sys.stderr)
-            return int(ExitCode.OPERATIONAL_ERROR)
+        if is_network_path(str(p)):
+            if not p.is_file():
+                print(f"ERROR: Log file not found: {redact_text(str(p))}", file=sys.stderr)
+                return int(ExitCode.OPERATIONAL_ERROR)
+        else:
+            res = safe_resolve(str(p))
+            if res.stopped == "network-target":
+                skipped_network_paths += 1
+                continue
+            if res.stopped or res.path is None or not _is_regular_file_lstat(res.path):
+                print(f"ERROR: Log file not found: {redact_text(str(p))}", file=sys.stderr)
+                return int(ExitCode.OPERATIONAL_ERROR)
         log_paths.append(p)
 
     if args.log_dir:
         ldir = Path(args.log_dir)
-        if not ldir.is_dir():
-            print(f"ERROR: Log directory not found: {redact_text(str(ldir))}", file=sys.stderr)
-            return int(ExitCode.OPERATIONAL_ERROR)
-        log_paths.extend(sorted(p for p in ldir.glob("mcp*.log") if p.is_file()))
+        if is_network_path(str(ldir)):
+            if not ldir.is_dir():
+                print(f"ERROR: Log directory not found: {redact_text(str(ldir))}", file=sys.stderr)
+                return int(ExitCode.OPERATIONAL_ERROR)
+            log_paths.extend(sorted(p for p in ldir.glob("mcp*.log") if p.is_file()))
+        else:
+            res = safe_resolve(str(ldir))
+            if res.stopped or res.path is None or not _is_dir_lstat(res.path):
+                print(f"ERROR: Log directory not found: {redact_text(str(ldir))}", file=sys.stderr)
+                return int(ExitCode.OPERATIONAL_ERROR)
+            try:
+                with os.scandir(res.path) as it:
+                    entries = sorted(it, key=lambda e: (e.name.casefold(), e.name))
+            except OSError:
+                entries = []
+            for entry in entries:
+                low = entry.name.lower()
+                if not (low.startswith("mcp") and low.endswith(".log")):
+                    continue
+                cand = ldir / entry.name
+                ent_res = safe_resolve(str(cand))
+                if ent_res.stopped == "network-target":
+                    skipped_network_paths += 1
+                    continue
+                if (
+                    not ent_res.stopped
+                    and ent_res.path is not None
+                    and _is_regular_file_lstat(ent_res.path)
+                ):
+                    log_paths.append(cand)
 
     if not config_paths and not log_paths:
         print(
@@ -199,6 +274,7 @@ def _run_audit(args: argparse.Namespace) -> int:
         strict=args.strict,
         disabled_rules=frozenset(disabled_rules),
         base_dir=args.base_dir,
+        allow_config_links=args.allow_config_links,
     )
 
     report = audit_targets(
@@ -206,6 +282,7 @@ def _run_audit(args: argparse.Namespace) -> int:
         log_paths,
         options=options,
         tool_version=__version__,
+        skipped_network_paths=skipped_network_paths,
     )
 
     if args.format == "json":

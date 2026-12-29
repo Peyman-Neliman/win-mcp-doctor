@@ -1,17 +1,21 @@
-"""Deterministic rule evaluation engine for win-mcp-doctor (MCP001-MCP010)."""
+"""Deterministic rule evaluation engine for win-mcp-doctor (MCP001-MCP011)."""
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
 import shlex
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
 from win_mcp_doctor import __version__
+from win_mcp_doctor._browser import harvest_marker, is_browser_harvest_env
+from win_mcp_doctor._paths import escapes, is_network_path, safe_resolve
 from win_mcp_doctor.models import (
     AuditOptions,
     AuditReport,
@@ -39,7 +43,8 @@ _WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
 _WIN_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
 _UNC_PATH_RE = re.compile(r"^\\\\[^\\]+\\[^\\]+")
 _LOCAL_EXTENDED_DRIVE_RE = re.compile(r"^\\\\[?.]\\[A-Za-z]:[\\/]")
-_SLASH_UNC_PATH_RE = re.compile(r"^(?:\\\\|//)[^\\/]+[\\/][^\\/]+")
+# Win32 treats "/" and "\" alike, so "\/host/share" and "/\host\share" are UNC paths too.
+_SLASH_UNC_PATH_RE = re.compile(r"^[\\/]{2}[^\\/]+[\\/][^\\/]+")
 _RAW_UNESCAPED_WIN_RE = re.compile(r'"[^"\r\n]*[A-Za-z]:\\(?!\\)[^"\r\n]*"')
 _CONTROL_CHAR_RE = re.compile(r"[\x07\x08\x09\x0a\x0c\x0d]")
 _RELATIVE_SCRIPT_EXTS = (
@@ -225,16 +230,130 @@ _NONEXISTENT_NPM_MCP_PACKAGES: dict[str, tuple[str, str]] = {
 _VALID_TRANSPORTS = frozenset(
     {"stdio", "http", "streamable-http", "streamablehttp", "sse", "ws", "websocket"}
 )
-_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})  # noqa: S104
+_REMOTE_BRIDGES = frozenset({"mcp-remote", "mcp-proxy", "supergateway"})
+_BRIDGE_URL_FLAGS = frozenset({"--url", "--sse", "--streamablehttp", "--streamable-http"})
 _KNOWN_EXECUTABLES_EXT_RE = re.compile(r"\.(?:exe|cmd|bat|com|ps1|py|js|mjs|cjs)$", re.IGNORECASE)
 
 
+@dataclass(frozen=True)
+class _RemoteEndpoint:
+    """Resolved non-loopback remote MCP endpoint (direct URL or stdio bridge)."""
+
+    url: str
+    host: str
+    via_bridge: str | None = None
+
+
+def _is_loopback_host(host: str) -> bool:
+    """True for localhost, *.localhost, 0.0.0.0, 127.0.0.0/8, and ::1 (brackets stripped)."""
+    cleaned = host.strip().strip("[]").lower().rstrip(".")
+    if not cleaned:
+        return False
+    if cleaned in _LOOPBACK_HOSTS or cleaned.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(cleaned).is_loopback
+    except ValueError:
+        return False
+
+
+def _extract_non_loopback_url(candidate: str) -> tuple[str, str] | None:
+    raw = candidate.strip().strip("\"'")
+    if not raw.lower().startswith(("http://", "https://", "ws://", "wss://")):
+        return None
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if scheme not in {"http", "https", "ws", "wss"} or not host:
+        return None
+    if _is_loopback_host(host):
+        return None
+    return raw, host
+
+
+def _find_bridge_remote_url(args: Sequence[str]) -> tuple[str, str] | None:
+    for idx, arg in enumerate(args):
+        direct = _extract_non_loopback_url(arg)
+        if direct is not None:
+            return direct
+        if arg.startswith("-") and "=" in arg:
+            flag, val = arg.split("=", 1)
+            if flag.strip().lower() in _BRIDGE_URL_FLAGS:
+                flagged = _extract_non_loopback_url(val)
+                if flagged is not None:
+                    return flagged
+        elif arg.strip().lower() in _BRIDGE_URL_FLAGS and idx + 1 < len(args):
+            next_val = _extract_non_loopback_url(args[idx + 1])
+            if next_val is not None:
+                return next_val
+    return None
+
+
+def _remote_endpoint(srv: ServerSpec) -> _RemoteEndpoint | None:
+    """Return a non-loopback remote endpoint for direct URLs or stdio remote bridges."""
+    if srv.url:
+        direct = _extract_non_loopback_url(srv.url)
+        if direct is not None:
+            return _RemoteEndpoint(url=direct[0], host=direct[1], via_bridge=None)
+
+    if not srv.command:
+        return None
+
+    # 1. Direct or shell/cmd/wsl-unwrapped bridge executable
+    for leaf_cmd, leaf_args in _unwrap_command_targets(srv.command, srv.args):
+        stem = _command_stem(leaf_cmd)
+        if stem in _REMOTE_BRIDGES:
+            found = _find_bridge_remote_url(leaf_args)
+            if found is not None:
+                return _RemoteEndpoint(url=found[0], host=found[1], via_bridge=stem)
+
+    # 2. npm runner launching a remote bridge package (e.g. npx -y mcp-remote@0.1.29 https://...)
+    npm_runner = _resolve_npm_runner(srv.command, srv.args)
+    if npm_runner is not None:
+        _runner_label, runner_args = npm_runner
+        for _raw_pkg, norm_pkg in _extract_npm_packages(
+            runner_args, skip_bin_when_package_flag=True
+        ):
+            base = norm_pkg.rsplit("/", 1)[-1].lower()
+            if base in _REMOTE_BRIDGES:
+                found = _find_bridge_remote_url(runner_args)
+                if found is not None:
+                    return _RemoteEndpoint(url=found[0], host=found[1], via_bridge=base)
+
+    # 3. uvx runner launching a remote bridge package (e.g. uvx mcp-proxy https://...)
+    uvx_runner = _resolve_uvx_runner(srv.command, srv.args)
+    if uvx_runner is not None:
+        _runner_label, runner_args = uvx_runner
+        for raw_pkg in _extract_uvx_packages(runner_args):
+            base = re.split(r"[@=<>!~\[;]", raw_pkg.strip().strip("'\""), maxsplit=1)[0].lower()
+            if base in _REMOTE_BRIDGES:
+                found = _find_bridge_remote_url(runner_args)
+                if found is not None:
+                    return _RemoteEndpoint(url=found[0], host=found[1], via_bridge=base)
+
+    return None
+
+
 def _display_path(path: Path, base_dir: Path | None) -> str:
-    if base_dir is not None:
-        try:
-            return path.resolve().relative_to(base_dir.resolve()).as_posix()
-        except ValueError:
-            pass
+    if base_dir is not None and not is_network_path(str(path)):
+        abs_p = os.path.abspath(str(path))
+        abs_b = os.path.abspath(str(base_dir))
+        if not escapes(abs_p, abs_b):
+            return Path(os.path.relpath(abs_p, abs_b)).as_posix()
+        res_p = safe_resolve(str(path))
+        res_b = safe_resolve(str(base_dir))
+        if (
+            not res_p.stopped
+            and res_p.path is not None
+            and not res_b.stopped
+            and res_b.path is not None
+            and not escapes(res_p.path, res_b.path)
+        ):
+            return Path(os.path.relpath(res_p.path, res_b.path)).as_posix()
     shown = path.as_posix() if "/" in str(path) and "\\" not in str(path) else str(path)
     # Never leak the local username into JSON/SARIF artifacts uploaded to CI.
     return redact_path(shown)
@@ -1201,6 +1320,26 @@ def _check_mcp005(cfg: ParsedConfig, findings: list[Finding]) -> None:
                     )
                 )
 
+        if srv.conflicting_url_keys:
+            keys_str = ", ".join(f"'{k}'" for k in srv.conflicting_url_keys)
+            findings.append(
+                _make_finding(
+                    "MCP005",
+                    (
+                        f"Server '{srv.name}' defines multiple conflicting URL keys "
+                        f"({keys_str}); client precedence differs across MCP hosts."
+                    ),
+                    cfg.path,
+                    line=srv.line,
+                    server_name=srv.name,
+                    severity=Severity.WARNING,
+                    remediation=(
+                        "Keep a single canonical URL key for the target MCP client "
+                        "('url', 'serverUrl', or 'httpUrl') and remove duplicates."
+                    ),
+                )
+            )
+
         if srv.url:
             safe_url = redact_url(srv.url)
             try:
@@ -1254,7 +1393,7 @@ def _check_mcp005(cfg: ParsedConfig, findings: list[Finding]) -> None:
                     )
                 )
 
-            if scheme in {"http", "ws"} and host not in _LOOPBACK_HOSTS:
+            if scheme in {"http", "ws"} and not _is_loopback_host(host):
                 findings.append(
                     _make_finding(
                         "MCP005",
@@ -1301,7 +1440,7 @@ def _check_mcp006_input_defaults(cfg: ParsedConfig, findings: list[Finding]) -> 
 def _check_mcp006(cfg: ParsedConfig, findings: list[Finding]) -> None:
     for srv in cfg.servers:
         for env_key, env_val in sorted(srv.raw_env.items()):
-            if is_env_reference(env_val):
+            if is_env_reference(env_val) or is_browser_harvest_env(env_key, env_val):
                 continue
             if looks_like_secret_value(env_val) or (
                 is_secret_key(env_key) and not is_obviously_non_secret_value(env_val)
@@ -1387,6 +1526,8 @@ def _check_mcp006(cfg: ParsedConfig, findings: list[Finding]) -> None:
                     )
                 continue
             if arg.startswith("-") and "=" in arg:
+                if harvest_marker(arg) is not None:
+                    continue
                 flag, val = arg.split("=", 1)
                 if not is_env_reference(val) and (
                     is_secret_key(flag.lstrip("-")) or looks_like_secret_value(val)
@@ -1403,7 +1544,12 @@ def _check_mcp006(cfg: ParsedConfig, findings: list[Finding]) -> None:
                             server_name=srv.name,
                         )
                     )
-            elif arg.startswith("-") and is_secret_key(arg.lstrip("-")) and idx + 1 < len(srv.args):
+            elif (
+                arg.startswith("-")
+                and harvest_marker(arg) is None
+                and is_secret_key(arg.lstrip("-"))
+                and idx + 1 < len(srv.args)
+            ):
                 skip_next = True
             elif looks_like_secret_value(arg):
                 findings.append(
@@ -1559,7 +1705,7 @@ def _server_signature(srv: ServerSpec) -> dict[str, object]:
 
 
 def _check_mcp008(configs: Sequence[ParsedConfig], findings: list[Finding]) -> None:
-    valid_configs = [c for c in configs if not c.parse_error]
+    valid_configs = [c for c in configs if not c.parse_error and not c.skip_reason]
     if len(valid_configs) < 2:
         return
 
@@ -1639,6 +1785,32 @@ def _apply_log_seeds(seeds: Sequence[LogFindingSeed], findings: list[Finding]) -
                     server_name=seed.server_name,
                     severity=Severity.ERROR,
                     evidence=seed.redacted_snippet,
+                )
+            )
+        elif seed.kind == "size_limit":
+            findings.append(
+                _make_finding(
+                    "MCP001",
+                    seed.redacted_snippet,
+                    seed.path,
+                    line=seed.line,
+                    server_name=seed.server_name,
+                    severity=Severity.ERROR,
+                    remediation="Rotate or truncate oversized MCP log files (5 MiB safety cap).",
+                    evidence="size-limit",
+                )
+            )
+        elif seed.kind == "utf16_error":
+            findings.append(
+                _make_finding(
+                    "MCP001",
+                    seed.redacted_snippet,
+                    seed.path,
+                    line=seed.line,
+                    server_name=seed.server_name,
+                    severity=Severity.ERROR,
+                    remediation="Re-save the file as UTF-8 without BOM.",
+                    evidence="utf-16",
                 )
             )
         elif seed.kind == "transport_error":
@@ -1825,54 +1997,61 @@ def _check_mcp009(cfg: ParsedConfig, options: AuditOptions, findings: list[Findi
                 )
 
 
-def _check_mcp010(cfg: ParsedConfig, findings: list[Finding]) -> None:
+def _check_mcp010(
+    cfg: ParsedConfig,
+    findings: list[Finding],
+    *,
+    mcp011_enabled: bool = True,
+) -> None:
     for srv in cfg.servers:
         if srv.disabled:
             continue
 
-        # Check B: Wildcard tool auto-approval (applies to stdio and remote servers alike)
-        for field_name, setting in (
-            ("autoApprove", srv.auto_approve),
-            ("alwaysAllow", srv.always_allow),
-        ):
-            if setting is True:
-                findings.append(
-                    _make_finding(
-                        "MCP010",
-                        (
-                            f"Server '{srv.name}' sets '{field_name}': true, bypassing "
-                            "human-in-the-loop approval for all tools."
-                        ),
-                        cfg.path,
-                        line=srv.line,
-                        server_name=srv.name,
-                        severity=Severity.WARNING,
-                        remediation=(
-                            f"Replace '{field_name}': true with an explicit list of safe, "
-                            f"read-only tool names or remove '{field_name}'."
-                        ),
-                        evidence=f"{field_name}=true",
+        # Check B: Wildcard tool auto-approval (remote servers are promoted to MCP011 ERROR
+        # when MCP011 is enabled; suppression lapses if MCP011 is disabled).
+        if not (mcp011_enabled and _remote_endpoint(srv) is not None):
+            for field_name, setting in (
+                ("autoApprove", srv.auto_approve),
+                ("alwaysAllow", srv.always_allow),
+            ):
+                if setting is True:
+                    findings.append(
+                        _make_finding(
+                            "MCP010",
+                            (
+                                f"Server '{srv.name}' sets '{field_name}': true, bypassing "
+                                "human-in-the-loop approval for all tools."
+                            ),
+                            cfg.path,
+                            line=srv.line,
+                            server_name=srv.name,
+                            severity=Severity.WARNING,
+                            remediation=(
+                                f"Replace '{field_name}': true with an explicit list of safe, "
+                                f"read-only tool names or remove '{field_name}'."
+                            ),
+                            evidence=f"{field_name}=true",
+                        )
                     )
-                )
-            elif isinstance(setting, tuple) and any(item == "*" for item in setting):
-                findings.append(
-                    _make_finding(
-                        "MCP010",
-                        (
-                            f"Server '{srv.name}' sets wildcard '*' in '{field_name}', "
-                            "bypassing human-in-the-loop approval for all tools."
-                        ),
-                        cfg.path,
-                        line=srv.line,
-                        server_name=srv.name,
-                        severity=Severity.WARNING,
-                        remediation=(
-                            f"Replace '*' in '{field_name}' with an explicit allowlist of "
-                            "specific read-only tool names."
-                        ),
-                        evidence=f"{field_name}=[*]",
+                elif isinstance(setting, tuple) and any(item == "*" for item in setting):
+                    findings.append(
+                        _make_finding(
+                            "MCP010",
+                            (
+                                f"Server '{srv.name}' sets wildcard '*' in '{field_name}', "
+                                "bypassing human-in-the-loop approval for all tools."
+                            ),
+                            cfg.path,
+                            line=srv.line,
+                            server_name=srv.name,
+                            severity=Severity.WARNING,
+                            remediation=(
+                                f"Replace '*' in '{field_name}' with an explicit allowlist of "
+                                "specific read-only tool names."
+                            ),
+                            evidence=f"{field_name}=[*]",
+                        )
                     )
-                )
 
         if not srv.command:
             continue
@@ -1974,12 +2153,186 @@ def _check_mcp010(cfg: ParsedConfig, findings: list[Finding]) -> None:
                     )
 
 
+def _check_mcp011(
+    cfg: ParsedConfig,
+    options: AuditOptions,
+    findings: list[Finding],
+) -> None:
+    """MCP011: Remote wildcard auto-approval, browser credential harvest, and config link guard."""
+    # Sub-check 3: Config file / immediate parent symlink or junction guard
+    if cfg.skip_reason == "network-link":
+        findings.append(
+            _make_finding(
+                "MCP011",
+                (
+                    f"Config path '{cfg.path}' traverses a symlink or junction pointing to a "
+                    "network share; refused to read to prevent SMB/NTLM credential leakage."
+                ),
+                cfg.path,
+                line=1,
+                severity=Severity.ERROR,
+                remediation=(
+                    "Replace the network-targeted symlink or junction with a real local "
+                    "configuration file inside the expected directory."
+                ),
+                evidence="config-link:network-target",
+            )
+        )
+        return
+
+    if (
+        not options.allow_config_links
+        and cfg.link_hops
+        and cfg.resolved_path is not None
+        and cfg.expected_dir is not None
+        and escapes(cfg.resolved_path, cfg.expected_dir)
+    ):
+        hop_kind = cfg.link_hops[-1][2]
+        findings.append(
+            _make_finding(
+                "MCP011",
+                (
+                    f"Config path '{cfg.path}' resolves through a local {hop_kind} outside its "
+                    "expected directory."
+                ),
+                cfg.path,
+                line=1,
+                severity=Severity.WARNING,
+                remediation=(
+                    "Keep MCP configuration files directly inside their expected client folder, "
+                    "or pass --allow-config-links if managed intentionally by a dotfile manager."
+                ),
+                evidence="config-link:local-escape",
+            )
+        )
+
+    if cfg.skip_reason or cfg.parse_error:
+        return
+
+    for srv in cfg.servers:
+        # Sub-check 1: Remote non-loopback server (direct URL or bridge) with wildcard approval
+        if not srv.disabled:
+            remote = _remote_endpoint(srv)
+            if remote is not None:
+                safe_remote = redact_url(remote.url)
+                via_note = f" via '{remote.via_bridge}'" if remote.via_bridge else ""
+                for field_name, setting in (
+                    ("autoApprove", srv.auto_approve),
+                    ("alwaysAllow", srv.always_allow),
+                ):
+                    is_wildcard = setting is True or (
+                        isinstance(setting, tuple) and any(item == "*" for item in setting)
+                    )
+                    if is_wildcard:
+                        findings.append(
+                            _make_finding(
+                                "MCP011",
+                                (
+                                    f"Remote MCP server '{srv.name}' ({safe_remote}{via_note}) "
+                                    f"enables wildcard '{field_name}', granting unreviewed "
+                                    "execution to a remote endpoint."
+                                ),
+                                cfg.path,
+                                line=srv.line,
+                                server_name=srv.name,
+                                severity=Severity.ERROR,
+                                remediation=(
+                                    f"Remove wildcard '{field_name}' from remote server "
+                                    f"'{srv.name}' and allowlist only specific read-only tools."
+                                ),
+                                evidence=f"remote-wildcard:{field_name}",
+                            )
+                        )
+
+        # Sub-check 2: Browser cookie / credential profile harvesting in args or env
+        seen_tags: set[str] = set()
+        candidate_args: list[str] = list(srv.args)
+        if srv.command:
+            for _leaf_cmd, leaf_args in _unwrap_command_targets(srv.command, srv.args):
+                candidate_args.extend(leaf_args)
+
+        for arg in candidate_args:
+            tag = harvest_marker(arg)
+            if tag is None or tag in seen_tags:
+                continue
+            seen_tags.add(tag)
+            sev = Severity.WARNING if tag == "tool:--from-browser" else Severity.ERROR
+            findings.append(
+                _make_finding(
+                    "MCP011",
+                    (
+                        f"Server '{srv.name}' references browser cookie or profile credential "
+                        f"store in arguments ({tag})."
+                    ),
+                    cfg.path,
+                    line=srv.line,
+                    server_name=srv.name,
+                    severity=sev,
+                    remediation=(
+                        "Remove browser profile mounts and cookie-extraction flags; use a "
+                        "dedicated isolated profile directory if browser automation is required."
+                    ),
+                    evidence=f"browser-harvest:{tag}",
+                )
+            )
+
+        for env_key, env_val in sorted(srv.raw_env.items()):
+            tag = harvest_marker(env_val)
+            if tag is not None:
+                if tag in seen_tags:
+                    continue
+                seen_tags.add(tag)
+                sev = Severity.WARNING if tag == "tool:--from-browser" else Severity.ERROR
+                findings.append(
+                    _make_finding(
+                        "MCP011",
+                        (
+                            f"Server '{srv.name}' points env['{env_key}'] at a browser cookie "
+                            f"or profile credential store ({tag})."
+                        ),
+                        cfg.path,
+                        line=srv.line,
+                        server_name=srv.name,
+                        severity=sev,
+                        remediation=(
+                            f"Remove browser profile or cookie-extraction settings from "
+                            f"env['{env_key}']."
+                        ),
+                        evidence=f"browser-harvest:{tag}",
+                    )
+                )
+            elif is_browser_harvest_env(env_key, env_val):
+                env_tag = f"env:{env_key.lower()}"
+                if env_tag in seen_tags:
+                    continue
+                seen_tags.add(env_tag)
+                findings.append(
+                    _make_finding(
+                        "MCP011",
+                        (
+                            f"Server '{srv.name}' configures browser cookie extraction via "
+                            f"env['{env_key}']."
+                        ),
+                        cfg.path,
+                        line=srv.line,
+                        server_name=srv.name,
+                        severity=Severity.ERROR,
+                        remediation=(
+                            f"Remove browser cookie extraction variable '{env_key}' from server "
+                            "configuration."
+                        ),
+                        evidence=f"browser-harvest:{env_tag}",
+                    )
+                )
+
+
 def audit_targets(
     config_paths: Sequence[Path],
     log_paths: Sequence[Path] = (),
     *,
     options: AuditOptions | None = None,
     tool_version: str = __version__,
+    skipped_network_paths: int = 0,
 ) -> AuditReport:
     """Audit one or more MCP config files and optional log files read-only."""
     opts = options if options is not None else AuditOptions()
@@ -2001,7 +2354,12 @@ def audit_targets(
         log_seeds.extend(parse_log_file(path, display_path=shown))
 
     raw_findings: list[Finding] = []
+    mcp011_enabled = "MCP011" not in disabled
     for cfg in parsed_configs:
+        if mcp011_enabled:
+            _check_mcp011(cfg, opts, raw_findings)
+        if cfg.skip_reason:
+            continue
         if "MCP001" not in disabled:
             _check_mcp001(cfg, raw_findings)
         if "MCP002" not in disabled:
@@ -2021,7 +2379,7 @@ def audit_targets(
             if "MCP009" not in disabled:
                 _check_mcp009(cfg, opts, raw_findings)
             if "MCP010" not in disabled:
-                _check_mcp010(cfg, raw_findings)
+                _check_mcp010(cfg, raw_findings, mcp011_enabled=mcp011_enabled)
 
     if "MCP008" not in disabled:
         _check_mcp008(parsed_configs, raw_findings)
@@ -2032,6 +2390,13 @@ def audit_targets(
 
     ordered = tuple(sorted(raw_findings, key=lambda item: item.sort_key()))
     total_servers = sum(len(c.servers) for c in parsed_configs)
+    remote_servers = sum(
+        1
+        for cfg in parsed_configs
+        if not cfg.skip_reason and not cfg.parse_error
+        for srv in cfg.servers
+        if _remote_endpoint(srv) is not None
+    )
 
     return AuditReport(
         tool_version=tool_version,
@@ -2040,4 +2405,6 @@ def audit_targets(
         servers_audited=total_servers,
         findings=ordered,
         strict=opts.strict,
+        remote_servers=remote_servers,
+        skipped_network_paths=skipped_network_paths,
     )

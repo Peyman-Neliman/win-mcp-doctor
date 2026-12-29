@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "remote-wildcard": {
+      "type": "streamable-http",
+      "url": "https://mcp.example.com/mcp",
+      "autoApprove": ["*"]
+    },
+    "browser-cookie-helper": {
+      "command": "C:\\tools\\helper.exe",
+      "args": ["--cookies-from-browser", "chrome"],
+      "env": {
+        "COOKIES_FROM_BROWSER": "chrome"
+      }
+    },
+    "safe-remote": {
+      "url": "https://mcp.example.com/mcp",
+      "autoApprove": ["read_docs"]
+    }
+  }
+}

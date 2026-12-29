@@ -61,7 +61,7 @@ jobs:
         run: mypy --strict src tests
 
       - name: Run pytest with coverage gate
-        run: pytest --cov=src/win_mcp_doctor --cov-report=term-missing --cov-fail-under=85
+        run: pytest --cov=src/win_mcp_doctor --cov-report=term-missing --cov-fail-under=90
 
       # win-mcp-doctor has zero runtime dependencies; pip-audit's own transitive dependency
       # filelock>=4.3.0 requires Python >=3.11, so audit dev toolchain on Python 3.11+.

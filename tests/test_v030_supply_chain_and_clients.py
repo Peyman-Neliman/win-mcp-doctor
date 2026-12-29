@@ -277,9 +277,30 @@ def test_mcp010_wildcard_auto_approve_and_always_allow(tmp_path: Path) -> None:
     )
     report = audit_targets([cfg], options=AuditOptions(check_executables=False))
     mcp010 = [f for f in report.findings if f.rule_id == "MCP010"]
-    flagged = {f.server_name for f in mcp010}
-    assert flagged == {"auto-star", "always-star", "auto-true", "always-true", "auto-str-star"}
+    mcp011 = [f for f in report.findings if f.rule_id == "MCP011"]
+    # Remote wildcard server ('always-true') is escalated to MCP011 ERROR; local stay MCP010 WARNING
+    assert {f.server_name for f in mcp010} == {
+        "auto-star",
+        "always-star",
+        "auto-true",
+        "auto-str-star",
+    }
     assert all(f.severity is Severity.WARNING for f in mcp010)
+    assert {f.server_name for f in mcp011} == {"always-true"}
+    assert all(f.severity is Severity.ERROR for f in mcp011)
+
+    # Disabling MCP011 restores MCP010 reporting on the remote server (no signal loss)
+    report_no11 = audit_targets(
+        [cfg],
+        options=AuditOptions(check_executables=False, disabled_rules=frozenset({"MCP011"})),
+    )
+    assert {f.server_name for f in report_no11.findings if f.rule_id == "MCP010"} == {
+        "auto-star",
+        "always-star",
+        "auto-true",
+        "always-true",
+        "auto-str-star",
+    }
 
 
 def test_mcp010_root_filesystem_mounts_vs_scoped_directories(tmp_path: Path) -> None:

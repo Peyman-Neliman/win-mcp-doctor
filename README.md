@@ -25,6 +25,7 @@ Local MCP setups on Windows break in subtle, repetitive ways that produce vague 
 - **Cross-client drift** (`MCP008`) across Google Antigravity (`~/.gemini/config/mcp_config.json`, `.agents/mcp_config.json`), Claude Desktop (`%APPDATA%\Claude\claude_desktop_config.json`), VS Code (`.vscode/mcp.json`), Cursor (`.cursor/mcp.json`), and Claude Code (`.mcp.json`)
 - **Non-existent `npx` MCP packages & WSL path traps** (`MCP009`) where Python-only official servers (`@modelcontextprotocol/server-fetch`, `server-git`, `server-sqlite`, `server-time`, `server-sentry`) are invoked via `npx`, or `/mnt/<drive>/...` and `C:\...` paths cross the Windows/WSL boundary
 - **Supply-chain & least-privilege hazards** (`MCP010`) where unpinned `npx`/`pnpx`/`bunx`/`pnpm dlx`/`uvx` package specs, wildcard `"autoApprove": ["*"]` / `"alwaysAllow": true` settings, or overly broad filesystem root mounts (`/`, `~`, `$HOME`, `%USERPROFILE%`, `C:\`) expose machines to drift or unrestricted tool execution
+- **Remote wildcard escalation, browser credential harvest & config symlink/junction escapes** (`MCP011`) where remote non-loopback MCP servers (direct URLs or `mcp-remote`/`mcp-proxy`/`supergateway` bridges) enable wildcard auto-approval, servers mount browser user-data profiles or extract browser cookies, or local config symlinks/junctions escape their expected folder or point to network shares (refused before reading with zero SMB/NTLM OS calls)
 
 `win-mcp-doctor` audits configs and `mcp*.log` files **strictly read-only**, **never executes configured commands**, **redacts every detected secret**, and emits `table`, `json`, or **SARIF 2.1.0** for GitHub Code Scanning.
 
@@ -107,6 +108,7 @@ MCP007  WARNING   windows-shell    Malformed Windows Quoting or Shell Wrapper
 MCP008  WARNING   drift            Cross-Client Config Drift
 MCP009  ERROR     package-and-wsl  Non-Existent npx MCP Package or WSL Path Trap
 MCP010  WARNING   supply-chain     Unpinned Package Runner, Wildcard Auto-Approval, or Root Mount
+MCP011  ERROR     remote-trust     Remote Wildcard Auto-Approval, Browser Harvest, or Config Link Escape
 ```
 
 ### 2. Audit a Clean Windows Config (`exit 0`)
@@ -117,7 +119,7 @@ win-mcp-doctor audit --config examples/antigravity_mcp_config.json --no-path-che
 
 <!-- verify-cli: audit --config examples/antigravity_mcp_config.json --no-path-check --base-dir . -->
 ```text
-win-mcp-doctor v0.3.0 | configs=1 | logs=0 | servers=2
+win-mcp-doctor v0.4.0 | configs=1 | logs=0 | servers=2
 PASS: No MCP configuration or log issues detected.
 ```
 
@@ -129,7 +131,7 @@ win-mcp-doctor audit --config examples/antigravity_mcp_config.json --config exam
 
 <!-- verify-cli: audit --config examples/antigravity_mcp_config.json --config examples/claude_desktop_broken.json --no-path-check --base-dir . -->
 ```text
-win-mcp-doctor v0.3.0 | configs=2 | logs=0 | servers=5
+win-mcp-doctor v0.4.0 | configs=2 | logs=0 | servers=5
 --------------------------------------------------------------------------------
 SEVERITY  RULE    LOCATION                                SERVER         MESSAGE
 --------------------------------------------------------------------------------
@@ -156,7 +158,7 @@ win-mcp-doctor audit --config examples/npx_wsl_traps.json --no-path-check --base
 
 <!-- verify-cli: audit --config examples/npx_wsl_traps.json --no-path-check --base-dir . -->
 ```text
-win-mcp-doctor v0.3.0 | configs=1 | logs=0 | servers=5
+win-mcp-doctor v0.4.0 | configs=1 | logs=0 | servers=5
 ----------------------------------------------------------------------------------
 SEVERITY  RULE    LOCATION                        SERVER                   MESSAGE
 ----------------------------------------------------------------------------------
@@ -176,7 +178,7 @@ win-mcp-doctor audit --config examples/supply_chain_and_vscode.json --no-path-ch
 
 <!-- verify-cli: audit --config examples/supply_chain_and_vscode.json --no-path-check --strict --base-dir . -->
 ```text
-win-mcp-doctor v0.3.0 | configs=1 | logs=0 | servers=3
+win-mcp-doctor v0.4.0 | configs=1 | logs=0 | servers=3
 -----------------------------------------------------------------------------------
 SEVERITY  RULE    LOCATION                                  SERVER          MESSAGE
 -----------------------------------------------------------------------------------
@@ -188,9 +190,28 @@ WARNING   MCP010  examples/supply_chain_and_vscode.json:22  fetch-unpinned  Serv
 FAIL (strict): 0 error(s), 4 warning(s), 0 info(s).
 ```
 
+### 6. Remote Wildcard Escalation & Browser Credential Harvest (`MCP011`, `exit 1`)
+
+```powershell
+win-mcp-doctor audit --config examples/remote_trust.json --no-path-check --base-dir .
+```
+
+<!-- verify-cli: audit --config examples/remote_trust.json --no-path-check --base-dir . -->
+```text
+win-mcp-doctor v0.4.0 | configs=1 | logs=0 | servers=3
+------------------------------------------------------------------------------
+SEVERITY  RULE    LOCATION                      SERVER                 MESSAGE
+------------------------------------------------------------------------------
+ERROR     MCP011  examples/remote_trust.json:3  remote-wildcard        Remote MCP server 'remote-wildcard' (https://mcp.example.com/mcp) enables wildcard 'autoApprove', granting unreviewed execution to a remote endpoint.
+ERROR     MCP011  examples/remote_trust.json:8  browser-cookie-helper  Server 'browser-cookie-helper' references browser cookie or profile credential store in arguments (tool:--cookies-from-browser).
+ERROR     MCP011  examples/remote_trust.json:8  browser-cookie-helper  Server 'browser-cookie-helper' configures browser cookie extraction via env['COOKIES_FROM_BROWSER'].
+------------------------------------------------------------------------------
+FAIL: 3 error(s), 0 warning(s), 0 info(s).
+```
+
 ---
 
-## Rules (`MCP001`–`MCP010`)
+## Rules (`MCP001`–`MCP011`)
 
 | Rule | Default Severity | Category | What It Checks |
 | :--- | :---: | :--- | :--- |
@@ -203,7 +224,8 @@ FAIL (strict): 0 error(s), 4 warning(s), 0 info(s).
 | **`MCP007`** | `warning` / `error` | `windows-shell` | Embedded quotes in `command`, unsplit command+args strings, direct `.ps1` invocation without `powershell.exe`, `cmd.exe` without `/c`, and unbalanced quotes. |
 | **`MCP008`** | `warning` | `drift` | Cross-client config drift across Antigravity, Claude Desktop, VS Code, Cursor, and Claude Code configs (missing servers or diverging `command`, `args`, `url`, `transport`, or `env`/`header` key sets). |
 | **`MCP009`** | `error` / `warning` | `package-and-wsl` | Non-existent official npm packages launched via `npx`/`pnpx`/`bunx` (`@modelcontextprotocol/server-fetch`, `server-git`, `server-sqlite`, `server-time`, `server-sentry` -> Python `uvx`) and cross-boundary Windows/WSL path traps (`/mnt/<drive>/...` in native Windows commands or `C:\...` inside `wsl.exe`). |
-| **`MCP010`** | `warning` | `supply-chain` | Unpinned floating package runners (`npx`/`pnpx`/`bunx`/`pnpm dlx`/`bun x`/`npm exec`/`uvx`), wildcard tool auto-approval (`autoApprove`/`alwaysAllow` set to `*` or `true`), and overly broad filesystem root mounts (`/`, `~`, `$HOME`, `%USERPROFILE%`, `C:\`, `D:/`). Fails with exit code `1` under `--strict`. |
+| **`MCP010`** | `warning` | `supply-chain` | Unpinned floating package runners (`npx`/`pnpx`/`bunx`/`pnpm dlx`/`bun x`/`npm exec`/`uvx`), local wildcard tool auto-approval (`autoApprove`/`alwaysAllow` set to `*` or `true`), and overly broad filesystem root mounts (`/`, `~`, `$HOME`, `%USERPROFILE%`, `C:\`, `D:/`). Fails with exit code `1` under `--strict`. |
+| **`MCP011`** | `error` | `remote-trust` | Remote non-loopback MCP servers (direct URLs or `mcp-remote`/`mcp-proxy`/`supergateway` bridges) with wildcard `autoApprove`/`alwaysAllow` (`ERROR`), browser profile/cookie harvesting in `args`/`env` (`ERROR`; bare browser-import flags are `WARNING`), and local config symlink/junction escapes (`WARNING`, `--allow-config-links` to opt out) or network-share targets (`ERROR`, never read). |
 
 ---
 
@@ -223,6 +245,7 @@ See [`SECURITY.md`](SECURITY.md) for the full threat model and Private Vulnerabi
 - `win-mcp-doctor` performs **offline static config and log inspection** only. It does not start MCP servers, perform JSON-RPC capability handshakes, or make live network requests to remote `/mcp` endpoints.
 - Local executable existence checks (`MCP004`) reflect the host environment running the CLI; when linting Windows configs on Linux CI runners, pass `--no-path-check --platform windows`.
 - Environment variable references such as `${API_TOKEN}` are treated as safe indirection and are not dereferenced or validated against live OS environment values.
+- Browser Chrome DevTools Protocol (CDP) remote-debugging attach flags (such as `--browserUrl` or `--remote-debugging-port`) are not currently flagged by `MCP011`; CDP attach diagnostics are deferred to `v0.5.0`.
 
 ---
 
@@ -231,8 +254,8 @@ See [`SECURITY.md`](SECURITY.md) for the full threat model and Private Vulnerabi
 - **`v0.1.0`:** Core `MCP001`–`MCP008` rules, Windows path/quoting/shim diagnostics, Antigravity + Claude Desktop drift detection, log correlation, secret redaction canaries, `table`/`json`/`sarif` outputs.
 - **`v0.2.0`:** Rule `MCP009` (non-existent official `npx` MCP packages & cross-boundary Windows/WSL path traps) plus hardened WSL and double-escaped home-path redaction across all output formats.
 - **`v0.3.0`:** Rule `MCP010` (unpinned `npx`/`uvx` supply-chain warnings, wildcard `autoApprove`/`alwaysAllow`, and overly broad filesystem root mounts) plus VS Code (`.vscode/mcp.json`, `"servers"` + `"inputs"` + `${input:...}`), Cursor (`.cursor/mcp.json`), and Claude Code (`.mcp.json`) client support.
-- **`v0.4.0`:** Optional config file (`.win-mcp-doctor.toml`) for per-repo rule severity overrides and ignore globs.
-- **`v0.5.0`:** Optional `--fix-dry-run` unified diff preview generator (strictly read-only preview of safe JSON/backslash/quoting fixes; never auto-writes secrets).
+- **`v0.4.0`:** Rule `MCP011` (remote wildcard auto-approval escalation, browser cookie/profile harvest guard, and network-safe config symlink/junction inspection before reading), full `url`/`serverUrl`/`httpUrl` client parity, single-pass server line mapping, and bounded 5 MiB reads with UTF-16 guards.
+- **`v0.5.0`:** Optional config file (`.win-mcp-doctor.toml`) for per-repo rule severity overrides and ignore globs, browser CDP remote-debugging attach diagnostics (`--browserUrl` / `--remote-debugging-port`), plus read-only `--fix-dry-run` unified diff preview.
 - **`v1.0.0`:** Stabilized JSON/SARIF output schema, reusable GitHub Action wrapper for PR Code Scanning annotations, and long-term SemVer commitment.
 
 ---

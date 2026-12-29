@@ -1,6 +1,6 @@
 # win-mcp-doctor
 
-> Offline, strictly read-only, zero-dependency Python CLI auditing Windows & cross-client Model Context Protocol (MCP) configs and logs (`Google Antigravity`, `Claude Desktop`, `VS Code`, `Cursor`, `Claude Code`) for BOM/JSON errors, backslash traps, missing binaries, non-existent `npx` packages, WSL path traps, supply-chain pinning, wildcard `autoApprove`, root mounts, and plaintext secrets (`MCP001`-`MCP010`, MIT).
+> Offline, strictly read-only, zero-dependency Python CLI auditing Windows & cross-client Model Context Protocol (MCP) configs and logs (`Google Antigravity`, `Claude Desktop`, `VS Code`, `Cursor`, `Claude Code`) for BOM/JSON errors, backslash traps, missing binaries, non-existent `npx` packages, WSL path traps, supply-chain pinning, remote wildcard escalation, browser credential harvesting, config symlink/junction escapes, and plaintext secrets (`MCP001`-`MCP011`, MIT).
 
 ## Install & Run (Official PyPI Only)
 
@@ -21,7 +21,7 @@ win-mcp-doctor audit --auto-discover --format json
 # Strict CI mode with SARIF 2.1.0 output (skip PATH binary lookup on Linux CI)
 win-mcp-doctor audit --config .mcp.json --format sarif --strict --no-path-check
 
-# List all built-in diagnostic rules (MCP001-MCP010)
+# List all built-in diagnostic rules (MCP001-MCP011)
 win-mcp-doctor rules
 ```
 

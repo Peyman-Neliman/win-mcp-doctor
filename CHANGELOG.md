@@ -5,6 +5,27 @@ All notable changes to `win-mcp-doctor` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-29
+
+### Added
+- Rule **`MCP011`** (`category=remote-trust`, default severity `ERROR`):
+  - **`remote-wildcard` (`ERROR`):** Escalates wildcard `autoApprove`/`alwaysAllow` (`true`, `"*"`, `["*"]`) on remote non-loopback MCP servers (both direct remote URLs and stdio remote bridges such as `mcp-remote`, `mcp-proxy`, and `supergateway`, unwrapped through `cmd /c`, `wsl.exe`, and POSIX shells) to `ERROR`, superseding `MCP010` Check B on those servers while `MCP011` is enabled.
+  - **`browser-harvest` (`ERROR`; bare `--from-browser` is `WARNING`):** Detects browser profile mounts (Chrome, Edge, Chromium, Brave, Vivaldi, Opera, Firefox, Safari) and cookie-extraction tools/flags/env vars (`browser_cookie3`, `rookiepy`, `pycookiecheat`, `--cookies-from-browser`, `COOKIES_FROM_BROWSER=chrome`) without leaking local usernames. Disjoint from `MCP006` so browser-selector cookie env vars do not double-fire.
+  - **`config-link` (`ERROR` on network target, `WARNING` on local escape):** Inspects local config symlinks and Windows NTFS junctions component by component (`_paths.py`, Policy P1) **before** reading the file. Refuses to read links pointing to UNC/`\\wsl$`/`//host/share` or mapped Windows network drives (`GetDriveTypeW == 4`) with zero network OS calls (`config-link:network-target`). Local escapes outside the expected directory emit `WARNING` unless `--allow-config-links` is passed; ancestor workspace junctions above the immediate parent stay clean.
+- **Remote endpoint parity & `MCP005` improvements:** Full `url`/`serverUrl`/`httpUrl` and `http`/`streamable-http`/`streamableHttp`/`sse`/`ws` normalization across Antigravity, Claude Desktop, VS Code, Cursor, Claude Code, and Gemini configs; `MCP005` warns when a server defines conflicting URL keys and now shares the `ipaddress`-aware loopback helper (`*.localhost`, `127.0.0.0/8`, `::1`, `0.0.0.0`).
+- **Additive JSON/SARIF fields & CLI flag:** `--allow-config-links`, `summary.remote_servers`, `summary.skipped_network_paths`, and `properties.category` on `MCP011` SARIF results.
+- Synthetic example (`examples/remote_trust.json`) and test suites (`tests/test_v040_remote_trust.py`, `tests/test_v040_config_links.py`).
+
+### Fixed & Changed
+- **Single-pass server line map (`server_line_map`):** Replaced quadratic per-server file rescans in `parser.py` (~35 s -> ~0.2 s on a 5,000-server config).
+- **Bounded 5 MiB reads & UTF-16 guard:** Lowered config size cap from 10 MiB to 5 MiB with bounded reads and explicit UTF-16 BOM (`PowerShell '>'`) diagnostics for both configs and logs; auto-discovery skips network `APPDATA`/home roots with zero OS calls.
+- Raised CI/release pytest coverage gate from `85%` to `90%`.
+- **Upgrade notes:** Remote MCP servers with wildcard `autoApprove`/`alwaysAllow` now fail with `MCP011` `ERROR` (exit `1`) even without `--strict`; configs reached through network-targeted symlinks/junctions are no longer read. Browser CDP remote-debugging attach detection (`--browserUrl` / `--remote-debugging-port`) is intentionally deferred to `v0.5.0`.
+
+### Fixed (pre-release audit)
+- `_paths._get_drive_type()` now uses a cross-platform `if sys.platform == "win32": ... else: return 0` guard so `mypy --strict` passes on Windows, Linux, and macOS alike.
+- `MCP004` now treats mixed-separator UNC spellings (`/\host\share` and `\/host/share`) as network paths and skips live `is_file()`/`is_dir()` probes.
+
 ## [0.3.0] - 2026-12-28
 
 ### Added

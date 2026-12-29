@@ -288,11 +288,16 @@ def test_log_correlation_and_client_detection_and_synthetic_autodiscover(tmp_pat
 
 
 def test_parser_and_engine_edge_cases(tmp_path: Path) -> None:
-    # Invalid UTF-8 bytes
+    # Invalid UTF-8 bytes (non-UTF-16) and UTF-16 BOM guard
     bad_utf8 = tmp_path / "bad_utf8.json"
-    bad_utf8.write_bytes(b"\xff\xfeinvalid")
+    bad_utf8.write_bytes(b"\x80\x81invalid")
     p_utf8 = parse_config_file(bad_utf8)
     assert p_utf8.parse_error is not None and "Invalid UTF-8" in p_utf8.parse_error
+
+    utf16_cfg = tmp_path / "utf16.json"
+    utf16_cfg.write_bytes(b"\xff\xfe" + '{"mcpServers": {}}'.encode("utf-16-le"))
+    p_utf16 = parse_config_file(utf16_cfg)
+    assert p_utf16.parse_error is not None and "UTF-16" in p_utf16.parse_error
 
     # Non-dict mcpServers
     bad_servers = tmp_path / "bad_servers.json"

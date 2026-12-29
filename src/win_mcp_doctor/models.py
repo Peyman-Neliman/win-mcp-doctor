@@ -83,7 +83,10 @@ class ServerSpec:
     args: tuple[str, ...] = ()
     cwd: str | None = None
     url: str | None = None
+    url_key: str | None = None
+    conflicting_url_keys: tuple[str, ...] = ()
     transport: str | None = None
+    transport_kind: str | None = None
     disabled: bool = False
     raw_env: Mapping[str, str] = field(default_factory=dict, repr=False)
     raw_headers: Mapping[str, str] = field(default_factory=dict, repr=False)
@@ -114,6 +117,10 @@ class ParsedConfig:
     # VS Code "inputs": (id, string default, password flag) for inputs that carry a default.
     input_defaults: tuple[tuple[str, str, bool], ...] = ()
     inputs_line: int = 1
+    link_hops: tuple[tuple[str, str, str], ...] = ()
+    resolved_path: str | None = None
+    expected_dir: str | None = None
+    skip_reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -141,6 +148,7 @@ class AuditOptions:
     known_executables: frozenset[str] | None = None
     known_paths: frozenset[str] | None = None
     base_dir: str | None = None
+    allow_config_links: bool = False
 
 
 @dataclass(frozen=True)
@@ -153,6 +161,8 @@ class AuditReport:
     servers_audited: int
     findings: tuple[Finding, ...]
     strict: bool = False
+    remote_servers: int = 0
+    skipped_network_paths: int = 0
 
     @property
     def error_count(self) -> int:

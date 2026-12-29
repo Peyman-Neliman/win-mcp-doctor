@@ -88,6 +88,8 @@ def render_json(report: AuditReport) -> str:
         },
         "summary": {
             "servers_audited": report.servers_audited,
+            "remote_servers": report.remote_servers,
+            "skipped_network_paths": report.skipped_network_paths,
             "total_findings": len(report.findings),
             "errors": report.error_count,
             "warnings": report.warning_count,
@@ -133,6 +135,8 @@ def render_sarif(report: AuditReport) -> str:
             props["serverName"] = f.server_name
         if f.evidence:
             props["evidence"] = f.evidence
+            if f.rule_id == "MCP011" and ":" in f.evidence:
+                props["category"] = f.evidence.split(":", 1)[0]
 
         results.append(
             {

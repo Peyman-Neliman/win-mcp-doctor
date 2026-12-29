@@ -39,7 +39,7 @@ jobs:
           ruff check src tests
           ruff format --check src tests
           mypy --strict src tests
-          pytest --cov=src/win_mcp_doctor --cov-report=term-missing --cov-fail-under=85
+          pytest --cov=src/win_mcp_doctor --cov-report=term-missing --cov-fail-under=90
           pip-audit --local --skip-editable
 
   build:

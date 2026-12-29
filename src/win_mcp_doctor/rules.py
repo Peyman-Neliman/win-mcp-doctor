@@ -1,4 +1,4 @@
-"""Authoritative registry of diagnostic rules MCP001 through MCP010."""
+"""Authoritative registry of diagnostic rules MCP001 through MCP011."""
 
 from __future__ import annotations
 
@@ -174,6 +174,26 @@ RULES: tuple[RuleSpec, ...] = (
             "dedicated project directory."
         ),
         help_uri=f"{HELP_BASE_URI}-mcp010",
+    ),
+    RuleSpec(
+        rule_id="MCP011",
+        title="Remote Wildcard Auto-Approval, Browser Harvest, or Config Link Escape",
+        default_severity=Severity.ERROR,
+        category="remote-trust",
+        summary=(
+            "Detects remote MCP servers (direct non-loopback URLs or stdio remote bridges "
+            "such as mcp-remote/mcp-proxy/supergateway) configured with wildcard "
+            "autoApprove/alwaysAllow, servers harvesting browser cookies or profile "
+            "credentials, and local config symlinks or junctions escaping their expected "
+            "directory or pointing to network shares."
+        ),
+        remediation=(
+            "Remove wildcard auto-approval from remote MCP servers, never mount real "
+            "browser user-data profiles or pass cookie-extraction flags to MCP servers, "
+            "and keep local MCP config files inside their expected directory (or pass "
+            "--allow-config-links for trusted local dotfile symlinks)."
+        ),
+        help_uri=f"{HELP_BASE_URI}-mcp011",
     ),
 )
 
