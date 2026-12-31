@@ -4,8 +4,15 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/Peyman-Neliman/win-mcp-doctor/blob/main/LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen.svg)](https://github.com/Peyman-Neliman/win-mcp-doctor/blob/main/pyproject.toml)
+[![PyPI](https://img.shields.io/pypi/v/win-mcp-doctor.svg)](https://pypi.org/project/win-mcp-doctor/)
 
-**Read-only Windows diagnostics & SARIF linter for Model Context Protocol (MCP) configs and logs (Google Antigravity, Claude Desktop, VS Code, Cursor & Claude Code).**
+**Diagnose broken MCP configs on Windows (`spawn npx ENOENT`, `.ps1` traps, plaintext secrets, cross-client drift) — 100% read-only and offline for Antigravity, Claude Desktop, VS Code, Cursor, and Claude Code.**
+
+Run directly with [uv](https://docs.astral.sh/uv/) (zero global install, never executes configured commands):
+
+```bash
+uvx win-mcp-doctor audit --config .mcp.json
+```
 
 ![win-mcp-doctor terminal demo](https://raw.githubusercontent.com/Peyman-Neliman/win-mcp-doctor/main/examples/demo.gif)
 
@@ -35,7 +42,7 @@ Local MCP setups on Windows break in subtle, repetitive ways that produce vague 
 
 `win-mcp-doctor` has **zero runtime dependencies** (Python 3.10+ stdlib only).
 
-```powershell
+```bash
 pip install win-mcp-doctor
 
 # Or run directly without global install:
@@ -257,6 +264,23 @@ See [`SECURITY.md`](SECURITY.md) for the full threat model and Private Vulnerabi
 - **`v0.4.0`:** Rule `MCP011` (remote wildcard auto-approval escalation, browser cookie/profile harvest guard, and network-safe config symlink/junction inspection before reading), full `url`/`serverUrl`/`httpUrl` client parity, single-pass server line mapping, and bounded 5 MiB reads with UTF-16 guards.
 - **`v0.5.0`:** Optional config file (`.win-mcp-doctor.toml`) for per-repo rule severity overrides and ignore globs, browser CDP remote-debugging attach diagnostics (`--browserUrl` / `--remote-debugging-port`), plus read-only `--fix-dry-run` unified diff preview.
 - **`v1.0.0`:** Stabilized JSON/SARIF output schema, reusable GitHub Action wrapper for PR Code Scanning annotations, and long-term SemVer commitment.
+
+---
+
+## Related Tools
+
+- [mcp-schema-budget](https://github.com/Peyman-Neliman/mcp-schema-budget) — Audit MCP `tools/list`, `resources/list`, and `SKILL.md` token bloat offline.
+- [rulesmd-lint](https://github.com/Peyman-Neliman/rulesmd-lint) — Lint `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, and Agent Skills offline.
+- [agent-transcript-audit](https://github.com/Peyman-Neliman/agent-transcript-audit) — Audit AI coding-agent transcripts for silent loops and token burn.
+- [vram-sizer](https://github.com/Peyman-Neliman/vram-sizer) — Estimate local LLM VRAM, GGUF headers, KV-cache growth, and multi-GPU splits offline.
+
+---
+
+## Feedback
+
+Hit a Windows MCP failure mode we should detect? [Open an issue](https://github.com/Peyman-Neliman/win-mcp-doctor/issues). For updates, follow [@peyman_jafary on X](https://x.com/peyman_jafary).
+
+If `win-mcp-doctor` is useful to you, a GitHub star helps other developers find it.
 
 ---
 
